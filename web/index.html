@@ -1396,6 +1396,17 @@ function TotalDrawer({ holdings, quotes, dayPx, dend, cards, orders, realizedTot
 const GTABS = [["min", "分时"], ["day5", "5日"], ["m5", "5分"], ["m30", "30分"], ["m60", "60分"], ["day", "日K"], ["other", "其他"]];
 const PAGES = [["hist", "历史模拟仓"], ["live", "实时跟随仓"]];  // 页面级Tab：hist=历史模拟仓（原表、原class）；live=实时跟随仓（表加 _live、class 加 -live，实现见下方克隆区）
 
+// 日期串归一化：控件只认 YYYY-MM-DD。旧版偏好/库里可能存成紧凑串（如 "20260401"）或脏值，
+// 这里统一补横线并校验真伪（2026-02-31 这类不存在的日子也算非法），非法一律按「未选」处理——
+// 否则日历面板拿它算出非法年月，标题拼成 2026040年、日期格一片空白，一个日子都点不了（回测区间同样的坑）
+function dpDate(v) {
+  const m = String(v || "").trim().match(/^(\d{4})-?(\d{2})-?(\d{2})$/);
+  if (!m) return "";
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const t = new Date(y, mo - 1, d);  // 归一化后再比一次，挡掉不存在的日期
+  return t.getFullYear() === y && t.getMonth() === mo - 1 && t.getDate() === d ? `${m[1]}-${m[2]}-${m[3]}` : "";
+}
+
 // 日期选择器（历史仓）：点按钮弹出自绘日历浮层——原生 date 输入无法把特定日期置灰禁用；
 // 周六/周日、以及晚于今天的未来日期一律置灰且不可点（截止日最晚到当下），value 为空时按钮显示占位文字，
 // 可选 min（最早可选日）：传了就把更早的日期/月份/年份一律置灰且不可点，并禁止前翻超出该月（回测用行情源可回溯起点）
@@ -1407,9 +1418,10 @@ function DP({ value, onPick, title, min }) {
   const [view, setView] = useState("day");  // day=日历 / month=选月 / year=选年
   const pad2 = n => String(n).padStart(2, "0");
   const d0 = new Date(), today = `${d0.getFullYear()}-${pad2(d0.getMonth() + 1)}-${pad2(d0.getDate())}`;
-  const lo = min || "";  // 最早可选日（行情源可回溯起点）：空=不限；更早的日期置灰不可点
-  const openCal = () => {  // 打开时定位到 value；value 早于下限（或未选）则落在下限/今天
-    const base = value && (!lo || value >= lo) ? value : (lo || today);
+  const cur = dpDate(value);  // 归一化后的选中日（无/非法=空串，按未选显示占位文字）
+  const lo = dpDate(min);     // 最早可选日（行情源可回溯起点）：空=不限；更早的日期置灰不可点
+  const openCal = () => {  // 打开时定位到 cur；cur 早于下限（或未选）则落在下限/今天
+    const base = cur && (!lo || cur >= lo) ? cur : (lo || today);
     setVym(base.slice(0, 7)); setView("day"); setOpen(true);
   };
   const shift = delta => {  // 上一页/下一页（跨年由 Date 归一）：日视图翻1月，月视图翻1年，年视图翻12年
@@ -1423,7 +1435,8 @@ function DP({ value, onPick, title, min }) {
   };
   let panel = null;
   if (open) {
-    const [y, m] = vym.split("-").map(Number);
+    // 兜底：vym 非法（旧值残留）时按本月渲染，面板不会因非法年月而整片空白
+    const [y, m] = (vym.match(/^\d{4}-(0[1-9]|1[0-2])$/) ? vym : today.slice(0, 7)).split("-").map(Number);
     let head, body;
     if (view === "year") {  // 选年：以浏览年为中心前后各推，点某年回选月视图
       head = html`<b>${y - 5}年 - ${y + 6}年</b>`;
@@ -1431,7 +1444,7 @@ function DP({ value, onPick, title, min }) {
         ${Array.from({ length: 12 }, (_, i) => { const yy = y - 5 + i;
           const fut = String(yy) > today.slice(0, 4);  // 未来年份：禁用置灰
           const past = !!lo && String(yy) < lo.slice(0, 4);  // 早于可回溯起点：禁用置灰
-          const cls = "dp-d" + (String(yy) === value.slice(0, 4) ? " sel" : "") + (String(yy) === today.slice(0, 4) ? " td" : "");
+          const cls = "dp-d" + (String(yy) === cur.slice(0, 4) ? " sel" : "") + (String(yy) === today.slice(0, 4) ? " td" : "");
           return html`<button key=${yy} className=${cls} disabled=${fut || past}
             onClick=${() => { setVym(`${yy}-${pad2(m)}`); setView("month"); }}>${yy}</button>`; })}
       </div>`;
@@ -1441,7 +1454,7 @@ function DP({ value, onPick, title, min }) {
         ${Array.from({ length: 12 }, (_, i) => { const ym = `${y}-${pad2(i + 1)}`;
           const fut = ym > today.slice(0, 7);  // 未来月份：禁用置灰
           const past = !!lo && ym < lo.slice(0, 7);  // 早于可回溯起点的月份：禁用置灰
-          const cls = "dp-d" + (ym === value.slice(0, 7) ? " sel" : "") + (ym === today.slice(0, 7) ? " td" : "");
+          const cls = "dp-d" + (ym === cur.slice(0, 7) ? " sel" : "") + (ym === today.slice(0, 7) ? " td" : "");
           return html`<button key=${ym} className=${cls} disabled=${fut || past}
             onClick=${() => { setVym(ym); setView("day"); }}>${i + 1}月</button>`; })}
       </div>`;
@@ -1458,7 +1471,7 @@ function DP({ value, onPick, title, min }) {
             const wk = (first + i) % 7 >= 5;  // 周六/周日：禁用置灰
             const fut = ds > today;            // 未来日期：禁用置灰（截止日最晚到当下）
             const past = !!lo && ds < lo;      // 早于可回溯起点：禁用置灰
-            const cls = "dp-d" + (ds === value ? " sel" : "") + (ds === today ? " td" : "");
+            const cls = "dp-d" + (ds === cur ? " sel" : "") + (ds === today ? " td" : "");
             return html`<button key=${ds} className=${cls} disabled=${wk || fut || past}
               onClick=${() => { onPick(ds); setOpen(false); }}>${i + 1}</button>`;
           })}
@@ -1478,7 +1491,7 @@ function DP({ value, onPick, title, min }) {
     </span>`;
   }
   return html`<span className="dp">
-    <button className=${"dp-btn" + (value ? "" : " ph")} title=${title} onClick=${() => open ? setOpen(false) : openCal()}>${value || title}</button>
+    <button className=${"dp-btn" + (cur ? "" : " ph")} title=${title} onClick=${() => open ? setOpen(false) : openCal()}>${cur || title}</button>
     ${panel}
   </span>`;
 }
@@ -1780,7 +1793,8 @@ function DPLive({ value, onPick, title }) {
   const [view, setView] = useState("day");  // day=日历 / month=选月 / year=选年
   const pad2 = n => String(n).padStart(2, "0");
   const d0 = new Date(), today = `${d0.getFullYear()}-${pad2(d0.getMonth() + 1)}-${pad2(d0.getDate())}`;
-  const openCal = () => { setVym((value || today).slice(0, 7)); setView("day"); setOpen(true); };
+  const cur = dpDate(value);  // 归一化后的选中日（无/非法=空串，按未选显示占位文字）
+  const openCal = () => { setVym((cur || today).slice(0, 7)); setView("day"); setOpen(true); };
   const shift = delta => {  // 上一页/下一页（跨年由 Date 归一）：日视图翻1月，月视图翻1年，年视图翻12年
     const [y, m] = vym.split("-").map(Number);
     const t = view === "year" ? new Date(y + delta * 12, m - 1, 1)
@@ -1791,14 +1805,15 @@ function DPLive({ value, onPick, title }) {
   };
   let panel = null;
   if (open) {
-    const [y, m] = vym.split("-").map(Number);
+    // 兜底：vym 非法（旧值残留）时按本月渲染，面板不会因非法年月而整片空白
+    const [y, m] = (vym.match(/^\d{4}-(0[1-9]|1[0-2])$/) ? vym : today.slice(0, 7)).split("-").map(Number);
     let head, body;
     if (view === "year") {  // 选年：以浏览年为中心前后各推，点某年回选月视图
       head = html`<b>${y - 5}年 - ${y + 6}年</b>`;
       body = html`<div className="dp-ym-live">
         ${Array.from({ length: 12 }, (_, i) => { const yy = y - 5 + i;
           const fut = String(yy) > today.slice(0, 4);  // 未来年份：禁用置灰
-          const cls = "dp-d-live" + (String(yy) === value.slice(0, 4) ? " sel-live" : "") + (String(yy) === today.slice(0, 4) ? " td-live" : "");
+          const cls = "dp-d-live" + (String(yy) === cur.slice(0, 4) ? " sel-live" : "") + (String(yy) === today.slice(0, 4) ? " td-live" : "");
           return html`<button key=${yy} className=${cls} disabled=${fut}
             onClick=${() => { setVym(`${yy}-${pad2(m)}`); setView("month"); }}>${yy}</button>`; })}
       </div>`;
@@ -1807,7 +1822,7 @@ function DPLive({ value, onPick, title }) {
       body = html`<div className="dp-ym-live">
         ${Array.from({ length: 12 }, (_, i) => { const ym = `${y}-${pad2(i + 1)}`;
           const fut = ym > today.slice(0, 7);  // 未来月份：禁用置灰
-          const cls = "dp-d-live" + (ym === value.slice(0, 7) ? " sel-live" : "") + (ym === today.slice(0, 7) ? " td-live" : "");
+          const cls = "dp-d-live" + (ym === cur.slice(0, 7) ? " sel-live" : "") + (ym === today.slice(0, 7) ? " td-live" : "");
           return html`<button key=${ym} className=${cls} disabled=${fut}
             onClick=${() => { setVym(ym); setView("day"); }}>${i + 1}月</button>`; })}
       </div>`;
@@ -1823,7 +1838,7 @@ function DPLive({ value, onPick, title }) {
             const ds = `${y}-${pad2(m)}-${pad2(i + 1)}`;
             const wk = (first + i) % 7 >= 5;  // 周六/周日：禁用置灰
             const fut = ds > today;            // 未来日期：禁用置灰（截止日最晚到当下）
-            const cls = "dp-d-live" + (ds === value ? " sel-live" : "") + (ds === today ? " td-live" : "");
+            const cls = "dp-d-live" + (ds === cur ? " sel-live" : "") + (ds === today ? " td-live" : "");
             return html`<button key=${ds} className=${cls} disabled=${wk || fut}
               onClick=${() => { onPick(ds); setOpen(false); }}>${i + 1}</button>`;
           })}
@@ -1843,7 +1858,7 @@ function DPLive({ value, onPick, title }) {
     </span>`;
   }
   return html`<span className="dp-live">
-    <button className=${"dp-btn-live" + (value ? "" : " ph-live")} title=${title} onClick=${() => open ? setOpen(false) : openCal()}>${value || title}</button>
+    <button className=${"dp-btn-live" + (cur ? "" : " ph-live")} title=${title} onClick=${() => open ? setOpen(false) : openCal()}>${cur || title}</button>
     ${panel}
   </span>`;
 }
@@ -2315,8 +2330,8 @@ function Backtest({ cards, defStart, defEnd, onClose, theme }) {
   const [sym, setSym] = useState(null);          // 已选标的 {symbol, name}（只选一只）
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);        // 搜索下拉结果
-  const [s, setS] = useState(defStart || "");   // 回测开始日期
-  const [e, setE] = useState(defEnd || "");     // 回测结束日期
+  const [s, setS] = useState(dpDate(defStart));   // 回测开始日期（非法/紧凑串先归一，避免带 date 脏值请求后端）
+  const [e, setE] = useState(dpDate(defEnd));     // 回测结束日期
   const [capital, setCapital] = useState("100000");  // 回测本金
   const [each, setEach] = useState("10000");          // 单次买入金额
   const [strat, setStrat] = useState("day");           // 策略类型：day=日k占Ma3（默认）/ m60=1小时k占Ma3
@@ -2802,10 +2817,19 @@ function App() {
         // 旧版本可选到未来日期：库里存的截止日若晚于今天，进页面就夹回今天并写回，避免图表停在未来
         const p2 = n => String(n).padStart(2, "0"), t0 = new Date();
         const tdy = `${t0.getFullYear()}-${p2(t0.getMonth() + 1)}-${p2(t0.getDate())}`;
-        const e0 = q.hist_dend && q.hist_dend > tdy ? tdy : (q.hist_dend || "");
-        if (e0 !== (q.hist_dend || "")) put({ hist_dend: e0 });
-        setHd({ s: q.hist_dstart || "", e: e0 });
-        setLs(q.live_dstart || "");
+        // 日期偏好统一归一化：旧版可能存成紧凑串（如 20260401）或脏值，不纠正就会让日期面板整片空白、
+        // 回测区间拿不到合法日期；归一化后与库里不一致就写回一次，下次进页面直接是干净值
+        const s0 = dpDate(q.hist_dstart);
+        const e1 = dpDate(q.hist_dend);
+        const e0 = e1 && e1 > tdy ? tdy : e1;
+        const l0 = dpDate(q.live_dstart);
+        const fix = {};
+        if (s0 !== (q.hist_dstart || "")) fix.hist_dstart = s0;
+        if (e0 !== (q.hist_dend || "")) fix.hist_dend = e0;
+        if (l0 !== (q.live_dstart || "")) fix.live_dstart = l0;
+        if (Object.keys(fix).length) put(fix);
+        setHd({ s: s0, e: e0 });
+        setLs(l0);
         // 主题：先把类名挂到 <html> 再 setState——子组件的建图 effect 会在父组件 effect 之前跑，
         // 类名晚一步就会让卡片图读到旧主题的变量值（亮色点了变不回、或反之）
         const t = q.theme === "light" ? "light" : "dark";

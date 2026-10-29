@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 
 # 运行时产物（进程文件 / 行情缓存库）
+# 注：server/cards.db 为持仓数据表（cards/orders/prefs/backtests 等），按要求入库并同步到 GitHub
+# 另注：data/ 下的 JSON 快照同为数据同步载体，必须入库，不要在此忽略
 server/hkmin.db
 server/cards.db-*
 /cards.db
@@ -14,9 +16,10 @@ server/cards.db-*
 # 开发过程临时探针脚本
 _probe/
 
-# 调试截图与本地备份
+# 调试截图与本地备份（导入前的库备份形如 cards.db.bak-20261029-122435）
 *.png
 *.bak
+*.bak-*
 
 # 本地开发工具（便携 Git、Python 虚拟环境等）
 .tools/

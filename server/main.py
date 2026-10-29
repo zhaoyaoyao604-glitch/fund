@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import json
 import math
+import os
 import sqlite3
 import subprocess
 import time
@@ -59,7 +60,14 @@ MIN_PERIODS = {"m1", "m5", "m15", "m30", "m60"}
 TS_FMT = "%Y-%m-%d %H:%M"  # 订单时间戳统一成定长格式，SQL 里 ORDER BY ts 字典序即时间序
 
 # ---------- 卡片列表持久化：SQLite（前端增/删/排序/周期变化均整体回写） ----------
-DB_PATH = Path(__file__).resolve().parent / "cards.db"
+ROOT = Path(__file__).resolve().parent.parent  # 仓库根：data/ 与 web/ 都相对它定位
+# FUND_DB 可把库指到别处（测试用临时库时不会污染真数据）；不给就用 server/cards.db
+DB_PATH = Path(os.environ.get("FUND_DB") or (ROOT / "server" / "cards.db")).expanduser()
+# 数据随代码走：cards.db 是二进制、随交易膨胀，且两台机器同时改会产生无法合并的冲突，故不入库；
+# 改为把业务表整体导出成 JSON 快照放 data/ 目录一起提交，换机器后 git pull + POST /api/import 即还原
+DATA_FILE = ROOT / "data" / "fund-data.json"
+SYNC_TABLES = ("cards", "cards_live", "orders", "orders_live", "account", "prefs", "promo",
+               "drawings", "backtests", "holding_snapshots", "holding_snapshots_live")
 # 首次建库时的种子自选股（BK1134 算力概念是东财板块指数，腾讯源无对应代码，未收入）
 SEED_CARDS = [
     ("sh508060", "南方万国数据REIT"), ("sz159583", "通信ETF"), ("sh000990", "全指消费"),
@@ -2549,4 +2557,89 @@ async def notify_scan(market: str = "all"):
     flat = [h for v in hits.values() for h in v]
     return {"count": n, "hits": flat, "heartbeat": dict(_REMIND_BEAT),
             "scanned": list(REMIND_CLOSE if market in ("", "all") else {market} & set(REMIND_CLOSE))}
+
+
+# ---------- 数据同步：业务表整体导出/导入 JSON（cards.db 不入库，用 data/fund-data.json 跟代码走） ----------
+def _sync_payload():
+    """把 SYNC_TABLES 里的业务表整体导出成一个 JSON dict：tables 下每张表是行对象数组。
+    只读当前库、不写任何东西；库里没有的表直接跳过（不补空数组，否则导入时会把老库不存在的表当空表处理）"""
+    con = _conn()
+    try:
+        have = {r["name"] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        tables = {}
+        for t in SYNC_TABLES:
+            if t in have:
+                tables[t] = [dict(r) for r in con.execute(f"SELECT * FROM {t}").fetchall()]
+    finally:
+        con.close()
+    return {"app": "fund", "version": 1, "db": DB_PATH.name,
+            "exported_at": datetime.datetime.now().strftime(TS_FMT), "tables": tables}
+
+
+def _sync_apply(payload):
+    """用 JSON 快照整体覆盖当前库的业务表：先整库备份，再在一个事务里逐表 DELETE + INSERT。
+    表名按 SYNC_TABLES 白名单校验（脏 JSON 不能写到别的表），列名只取本库真实列（快照多的列忽略）。
+    任一步出错整事务回滚，库文件退回导入前的备份即可。返回每张表的写入行数"""
+    src = (payload or {}).get("tables")
+    if not isinstance(src, dict) or not src:
+        raise HTTPException(400, "没有找到可导入的数据：需要 {tables: {表名: [行...]}} 结构")
+    bad = [t for t in src if t not in SYNC_TABLES]
+    if bad:
+        raise HTTPException(400, "未知数据表：" + ", ".join(bad))
+    bak = DB_PATH.with_name(DB_PATH.name + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    src_con, dst_con = sqlite3.connect(DB_PATH), sqlite3.connect(bak)
+    try:
+        with dst_con:
+            src_con.backup(dst_con)  # 用 SQLite 官方备份 API，避免热拷贝拷到写了一半的页（.bak 已被 .gitignore 忽略）
+    finally:
+        dst_con.close()
+        src_con.close()
+    con = _conn()
+    counts = {}
+    try:
+        with con:  # 单事务：任何一张表写坏都整体回滚，不会出现“导入一半”的半成品库
+            for t, rows in src.items():
+                cols = [r["name"] for r in con.execute(f"PRAGMA table_info({t})")]
+                if not cols:
+                    continue
+                con.execute(f"DELETE FROM {t}")
+                if not rows:
+                    counts[t] = 0
+                    continue
+                keys = [k for k in rows[0] if k in cols]
+                if not keys:
+                    counts[t] = 0
+                    continue
+                sql = f"INSERT INTO {t} ({', '.join(keys)}) VALUES ({', '.join(['?'] * len(keys))})"
+                con.executemany(sql, [tuple(r.get(k) for k in keys) for r in rows])
+                counts[t] = len(rows)
+    finally:
+        con.close()
+    return counts, bak
+
+
+@app.get("/api/export")
+async def api_export(write: int = 0):
+    # 导出全部业务表：write=1 时同时落盘到 data/fund-data.json（该文件跟代码一起提交，换机器拉下来就能导入）
+    d = _sync_payload()
+    if write:
+        DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+        DATA_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        d["file"] = str(DATA_FILE)
+        d["bytes"] = DATA_FILE.stat().st_size
+        d["tables"] = {k: len(v) for k, v in d["tables"].items()}  # 落盘后只在响应里回行数，避免重复回传几百 KB
+    return d
+
+
+@app.post("/api/import")
+async def api_import(payload: dict = None):
+    # 导入 JSON 快照覆盖当前库；请求体为空则读 data/fund-data.json（换机器后的常规用法：git pull 后直接调本接口）
+    if not payload:
+        if not DATA_FILE.exists():
+            return {"error": f"没有传请求体，且默认快照文件不存在：{DATA_FILE}"}
+        payload = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    counts, bak = _sync_apply(payload)
+    return {"ok": True, "imported_at": datetime.datetime.now().strftime(TS_FMT),
+            "source": (payload.get("exported_at") or "(请求体)"),
+            "backup": str(bak), "counts": counts}
 
