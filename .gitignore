@@ -8,8 +8,6 @@ __pycache__/
 server/hkmin.db
 server/hkmin.db-*
 server/cards.db-*
-# 推送渠道配置：含真实飞书 webhook 密钥，仓库是公开的，不入库
-server/push.json
 /cards.db
 *.pid
 *.log
