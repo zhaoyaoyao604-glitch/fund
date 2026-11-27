@@ -3014,11 +3014,16 @@ async def notify_scan(market: str = "all"):
 # 去重：cards.db 的 push_sent 表按「A|B|K线时间|方向|腿」记一行，重启/重扫都不会重复推；
 # 每对标的首次扫描只记基线不推送，避免把窗口内历史成交一次性刷屏。
 PUSH_CFG_PATH = Path(__file__).resolve().parent / "push.json"
+# 反手提醒的默认文案（用户口径：两个标的都写成「中文名+代码」，各自带买卖时点）。
+# push.json 含各通道 webhook 密钥、不入库，所以模板正文放在代码里当兜底：新机器 clone、云端新部署
+# 都能直接按正确口径发。弹窗里一旦写过就落进 push.json 的 last_msg 并优先于它（写空串＝仍按默认信号各发一条）。
+DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}} "
+                    "{{标的1的中英文名+买/卖时点}}{{标的2的中英文名+买/卖时点}}")
 PUSH_DEFAULT = {"channel": "", "serverchan": "", "pushplus": "", "wxpusher_app": "",
                 "wxpusher_uid": "", "wecom": "", "feishu": "", "feishu_secret": "",
                 "p": "m60", "full": True, "mode": "full",
                 "capital": 100000.0, "pairs": [["usSOXS", "usSOXL"]], "poll": 30,
-                "toast": True, "days": 3}
+                "toast": True, "days": 3, "last_msg": DEFAULT_LAST_MSG}
 # 提醒档位（与反手页三个策略按钮一一对应）：full=全额&趋势安全 / batch=分批&止损反手&安全 / half=半额&止损反手&风险
 PUSH_MODES = {"full": "全额&趋势安全", "batch": "分批&止损反手&安全", "half": "半额&止损反手&风险"}
 PUSH_PNAME = {"m1": "1分", "m5": "5分", "m15": "15分", "m30": "30分", "m60": "60分", "day": "日"}

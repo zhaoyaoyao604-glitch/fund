@@ -6,7 +6,10 @@ __pycache__/
 # 注：server/cards.db 为持仓数据表（cards/orders/prefs/backtests 等），按要求入库并同步到 GitHub
 # 另注：data/ 下的 JSON 快照同为数据同步载体，必须入库，不要在此忽略
 server/hkmin.db
+server/hkmin.db-*
 server/cards.db-*
+# 推送渠道配置：含真实飞书 webhook 密钥，仓库是公开的，不入库
+server/push.json
 /cards.db
 *.pid
 *.log
@@ -24,6 +27,11 @@ _probe/
 # 本地开发工具（便携 Git、Python 虚拟环境等）
 .tools/
 .venv/
+
+# 云服务器同步临时目录与临时 SSH 助手脚本
+.cloud-snapshot/
+.tmp_ssh.exp
+.tmp_run.exp
 
 # 本地临时运维脚本（Qoder 重启/代理修复等）
 .qoder_restart.sh
