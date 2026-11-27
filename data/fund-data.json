@@ -2,83 +2,76 @@
  "app": "fund",
  "version": 1,
  "db": "cards.db",
- "exported_at": "2026-11-27 14:51",
+ "exported_at": "2026-11-28 02:19",
  "tables": {
   "cards": [
    {
     "pos": 0,
-    "symbol": "usSOXL",
-    "name": "三倍做多半导体ETF-Direxion",
-    "period": "day",
-    "pair": ""
-   },
-   {
-    "pos": 1,
-    "symbol": "sh511010",
-    "name": "国债ETF国泰",
-    "period": "day",
-    "pair": ""
-   },
-   {
-    "pos": 2,
-    "symbol": "sh501018",
-    "name": "南方原油LOF",
-    "period": "day",
-    "pair": ""
-   },
-   {
-    "pos": 3,
-    "symbol": "sh515880",
-    "name": "通信ETF国泰",
+    "symbol": "usSOXS",
+    "name": "三倍做空半导体ETF-Direxion",
     "period": "day",
     "pair": ""
    },
    {
     "pos": 4,
-    "symbol": "hk07747",
-    "name": "南方两倍做多三星电子",
-    "period": "day",
-    "pair": ""
-   },
-   {
-    "pos": 5,
-    "symbol": "sz159530",
-    "name": "机器人ETF易方达",
-    "period": "day",
-    "pair": ""
-   },
-   {
-    "pos": 6,
     "symbol": "sz161226",
     "name": "国投白银LOF",
     "period": "day",
     "pair": ""
    },
    {
-    "pos": 7,
+    "pos": 5,
     "symbol": "sh512010",
     "name": "医药ETF易方达",
     "period": "day",
     "pair": ""
    },
    {
-    "pos": 8,
+    "pos": 1,
+    "symbol": "sh515880",
+    "name": "通信ETF国泰",
+    "period": "day",
+    "pair": ""
+   },
+   {
+    "pos": 6,
     "symbol": "sh512480",
     "name": "半导体ETF国联安",
     "period": "day",
     "pair": ""
    },
    {
-    "pos": 9,
+    "pos": 7,
     "symbol": "sh512820",
     "name": "银行ETF汇添富",
     "period": "day",
     "pair": ""
    },
    {
+    "pos": 9,
+    "symbol": "usSOXL",
+    "name": "三倍做多半导体ETF-Direxion",
+    "period": "day",
+    "pair": ""
+   },
+   {
     "pos": 10,
-    "symbol": "usSOXS",
-    "name": "三倍做空半导体ETF-Direxion",
+    "symbol": "sh501018",
+    "name": "南方原油LOF",
+    "period": "day",
+    "pair": ""
+   },
+   {
+    "pos": 2,
+    "symbol": "hk07747",
+    "name": "南方两倍做多三星电子",
+    "period": "day",
+    "pair": ""
+   },
+   {
+    "pos": 8,
+    "symbol": "sh511010",
+    "name": "国债ETF国泰",
     "period": "day",
     "pair": ""
    }
@@ -580,6 +573,86 @@
     "qty": 300.0,
     "ts": "2026-10-29 00:00",
     "created_at": "2026-11-18 02:27"
+   },
+   {
+    "id": 640,
+    "symbol": "sh511010",
+    "name": "国债ETF国泰",
+    "side": "buy",
+    "price": 141.285,
+    "qty": 100.0,
+    "ts": "2026-10-29 00:00",
+    "created_at": "2026-11-21 22:27"
+   },
+   {
+    "id": 641,
+    "symbol": "sh512820",
+    "name": "银行ETF汇添富",
+    "side": "buy",
+    "price": 1.562,
+    "qty": 7000.0,
+    "ts": "2026-10-29 00:00",
+    "created_at": "2026-11-22 19:19"
+   },
+   {
+    "id": 642,
+    "symbol": "sh512820",
+    "name": "银行ETF汇添富",
+    "side": "buy",
+    "price": 1.568,
+    "qty": 7000.0,
+    "ts": "2026-10-30 00:00",
+    "created_at": "2026-11-22 19:19"
+   },
+   {
+    "id": 643,
+    "symbol": "sh511010",
+    "name": "国债ETF国泰",
+    "side": "sell",
+    "price": 141.123,
+    "qty": 480.0,
+    "ts": "2026-10-30 00:00",
+    "created_at": "2026-11-22 19:19"
+   },
+   {
+    "id": 644,
+    "symbol": "usSOXS",
+    "name": "三倍做空半导体ETF-Direxion",
+    "side": "buy",
+    "price": 52.08,
+    "qty": 200.0,
+    "ts": "2026-10-30 00:00",
+    "created_at": "2026-11-22 19:20"
+   },
+   {
+    "id": 645,
+    "symbol": "sh512820",
+    "name": "银行ETF汇添富",
+    "side": "buy",
+    "price": 1.568,
+    "qty": 8000.0,
+    "ts": "2026-10-30 00:00",
+    "created_at": "2026-11-22 19:20"
+   },
+   {
+    "id": 646,
+    "symbol": "usSOXS",
+    "name": "三倍做空半导体ETF-Direxion",
+    "side": "buy",
+    "price": 58.09,
+    "qty": 200.0,
+    "ts": "2026-11-02 00:00",
+    "created_at": "2026-11-22 19:22"
+   },
+   {
+    "id": 647,
+    "symbol": "sh512820",
+    "name": "银行ETF汇添富",
+    "side": "sell",
+    "price": 1.553,
+    "qty": 22000.0,
+    "ts": "2026-11-02 00:00",
+    "created_at": "2026-11-22 19:22"
    }
   ],
   "orders_live": [],
@@ -1023,6 +1096,86 @@
     "ip": "127.0.0.1",
     "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) QoderIDE/1.40.1 Chrome/148.0.7778.280 Electron/42.11.18 Safari/537.36",
     "result": "ok"
+   },
+   {
+    "id": 45,
+    "ts": "2026-11-21 22:27",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 640, \"symbol\": \"sh511010\", \"side\": \"buy\", \"price\": 141.285, \"qty\": 100.0, \"ts\": \"2026-10-29 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) QoderIDE/1.40.1 Chrome/148.0.7778.280 Electron/42.11.18 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 46,
+    "ts": "2026-11-22 19:19",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 641, \"symbol\": \"sh512820\", \"side\": \"buy\", \"price\": 1.562, \"qty\": 7000.0, \"ts\": \"2026-10-29 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 47,
+    "ts": "2026-11-22 19:19",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 642, \"symbol\": \"sh512820\", \"side\": \"buy\", \"price\": 1.568, \"qty\": 7000.0, \"ts\": \"2026-10-30 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 48,
+    "ts": "2026-11-22 19:19",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 643, \"symbol\": \"sh511010\", \"side\": \"sell\", \"price\": 141.123, \"qty\": 480.0, \"ts\": \"2026-10-30 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 49,
+    "ts": "2026-11-22 19:20",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 644, \"symbol\": \"usSOXS\", \"side\": \"buy\", \"price\": 52.08, \"qty\": 200.0, \"ts\": \"2026-10-30 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 50,
+    "ts": "2026-11-22 19:20",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 645, \"symbol\": \"sh512820\", \"side\": \"buy\", \"price\": 1.568, \"qty\": 8000.0, \"ts\": \"2026-10-30 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 51,
+    "ts": "2026-11-22 19:22",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 646, \"symbol\": \"usSOXS\", \"side\": \"buy\", \"price\": 58.09, \"qty\": 200.0, \"ts\": \"2026-11-02 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
+   },
+   {
+    "id": 52,
+    "ts": "2026-11-22 19:22",
+    "action": "create",
+    "scope": "hist",
+    "detail": "{\"id\": 647, \"symbol\": \"sh512820\", \"side\": \"sell\", \"price\": 1.553, \"qty\": 22000.0, \"ts\": \"2026-11-02 00:00\"}",
+    "ip": "127.0.0.1",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+    "result": "ok"
    }
   ],
   "account": [
@@ -1045,26 +1198,26 @@
     "value": "dark"
    },
    {
+    "key": "page",
+    "value": "hist"
+   },
+   {
     "key": "hist_dstart",
     "value": "2026-07-29"
    },
    {
     "key": "hist_dend",
-    "value": "2026-10-29"
-   },
-   {
-    "key": "page",
-    "value": "hist"
+    "value": "2026-11-03"
    }
   ],
   "promo": [
    {
-    "scope": "hist",
-    "last_date": "v2|2026-10-29 23:59"
-   },
-   {
     "scope": "live",
     "last_date": "2026-11-21"
+   },
+   {
+    "scope": "hist",
+    "last_date": "v2|2026-11-03 23:59"
    }
   ],
   "drawings": [
@@ -1810,6 +1963,41 @@
     "ts": "2026-11-02 02:36:33"
    },
    {
+    "symbol": "usSOXL",
+    "name": "三倍做多半导体ETF-Direxion",
+    "ts": "2026-11-02 02:55:52"
+   },
+   {
+    "symbol": "usSOXS",
+    "name": "三倍做空半导体ETF-Direxion",
+    "ts": "2026-11-02 02:57:10"
+   },
+   {
+    "symbol": "usMA",
+    "name": "",
+    "ts": "2026-11-22 02:27:48"
+   },
+   {
+    "symbol": "hk07747",
+    "name": "",
+    "ts": "2026-11-22 04:11:35"
+   },
+   {
+    "symbol": "hk07347",
+    "name": "",
+    "ts": "2026-11-22 04:11:39"
+   },
+   {
+    "symbol": "usUCO",
+    "name": "二倍做多原油ETF-ProShares",
+    "ts": "2026-11-22 19:24:47"
+   },
+   {
+    "symbol": "usSCO",
+    "name": "二倍做空原油ETF-ProShares",
+    "ts": "2026-11-22 19:25:17"
+   },
+   {
     "symbol": "sh600007",
     "name": "中国国贸",
     "ts": "2026-11-23 16:47:01"
@@ -1825,36 +2013,6 @@
     "ts": "2026-11-23 16:47:20"
    },
    {
-    "symbol": "hk07347",
-    "name": "南方2倍做空三星",
-    "ts": "2026-11-27 10:29:37"
-   },
-   {
-    "symbol": "hk07747",
-    "name": "南方两倍做多三星电子",
-    "ts": "2026-11-27 10:29:41"
-   },
-   {
-    "symbol": "usSOXL",
-    "name": "三倍做多半导体ETF-Direxion",
-    "ts": "2026-11-27 11:31:07"
-   },
-   {
-    "symbol": "usSOXS",
-    "name": "三倍做空半导体ETF-Direxion",
-    "ts": "2026-11-27 11:31:13"
-   },
-   {
-    "symbol": "usSCO",
-    "name": "",
-    "ts": "2026-11-27 14:11:35"
-   },
-   {
-    "symbol": "usUCO",
-    "name": "",
-    "ts": "2026-11-27 14:11:43"
-   },
-   {
     "symbol": "usSPXU",
     "name": "三倍做空标普500ETF-ProShares",
     "ts": "2026-11-27 14:16:41"
@@ -1865,19 +2023,34 @@
     "ts": "2026-11-27 14:17:28"
    },
    {
-    "symbol": "usDULL",
-    "name": "",
-    "ts": "2026-11-27 14:39:04"
-   },
-   {
     "symbol": "usGLL",
     "name": "",
     "ts": "2026-11-27 14:39:18"
    },
    {
+    "symbol": "usYINN",
+    "name": "三倍做多富时中国ETF",
+    "ts": "2026-11-27 14:55:33"
+   },
+   {
+    "symbol": "usYANG",
+    "name": "",
+    "ts": "2026-11-27 14:58:30"
+   },
+   {
+    "symbol": "sh588940",
+    "name": "科创50ETF富国",
+    "ts": "2026-11-27 14:59:35"
+   },
+   {
+    "symbol": "usDULL",
+    "name": "",
+    "ts": "2026-11-28 01:43:18"
+   },
+   {
     "symbol": "usGLLD",
     "name": "",
-    "ts": "2026-11-27 14:39:23"
+    "ts": "2026-11-28 01:43:20"
    }
   ],
   "push_rules": [
@@ -1889,8 +2062,8 @@
     "pair_b": "usSOXS",
     "on_": 1,
     "capital": 100000.0,
-    "created": "2026-11-22 03:24",
-    "updated": "2026-11-24 11:30",
+    "created": "2026-11-22 02:02",
+    "updated": "2026-11-22 03:49",
     "label": "3倍半导体"
    },
    {
@@ -1909,13 +2082,49 @@
     "id": 4,
     "mode": "full",
     "p": "m60",
+    "pair_a": "hk07747",
+    "pair_b": "hk07347",
+    "on_": 1,
+    "capital": 100000.0,
+    "created": "2026-11-22 03:24",
+    "updated": "2026-11-22 03:49",
+    "label": "2倍三星"
+   },
+   {
+    "id": 5,
+    "mode": "full",
+    "p": "m60",
+    "pair_a": "usSOXL",
+    "pair_b": "usSOXS",
+    "on_": 0,
+    "capital": 100000.0,
+    "created": "2026-11-22 03:24",
+    "updated": "2026-11-28 02:19",
+    "label": "3倍半导体"
+   },
+   {
+    "id": 6,
+    "mode": "full",
+    "p": "m30",
     "pair_a": "usGLLD",
     "pair_b": "usDULL",
     "on_": 1,
     "capital": 100000.0,
     "created": "2026-11-27 14:46",
-    "updated": "2026-11-27 14:49",
+    "updated": "2026-11-28 02:11",
     "label": "3倍黄金"
+   },
+   {
+    "id": 7,
+    "mode": "full",
+    "p": "m30",
+    "pair_a": "usYINN",
+    "pair_b": "usYANG",
+    "on_": 1,
+    "capital": 100000.0,
+    "created": "2026-11-27 14:58",
+    "updated": "2026-11-27 14:58",
+    "label": "3倍半导体"
    }
   ],
   "push_sent": [
@@ -1928,6 +2137,38 @@
     "at": "2026-11-18 03:42"
    },
    {
+    "k": "usSOXL|usSOXS|2026-11-19 13:30|buy|B",
+    "at": "2026-11-22 01:51"
+   },
+   {
+    "k": "__init__|usSOXL|usSOXS",
+    "at": "2026-11-22 01:51"
+   },
+   {
+    "k": "1|usSOXL|usSOXS|2026-11-25 10:30|buy|B",
+    "at": "2026-11-27 23:40"
+   },
+   {
+    "k": "1|usSOXL|usSOXS|2026-11-25 13:30|sell|B",
+    "at": "2026-11-27 23:40"
+   },
+   {
+    "k": "__init__|1|usSOXL|usSOXS",
+    "at": "2026-11-27 23:40"
+   },
+   {
+    "k": "4|hk07747|hk07347|2026-11-25 10:30|buy|B",
+    "at": "2026-11-27 23:41"
+   },
+   {
+    "k": "4|hk07747|hk07347|2026-11-26 10:30|sell|B",
+    "at": "2026-11-27 23:41"
+   },
+   {
+    "k": "__init__|4|hk07747|hk07347",
+    "at": "2026-11-27 23:41"
+   },
+   {
     "k": "1|usSOXS|usSOXL|2026-11-19 13:30|buy|A",
     "at": "2026-11-22 03:24"
    },
@@ -1937,10 +2178,6 @@
    },
    {
     "k": "1|usSOXL|usSOXS|2026-11-19 13:30|buy|B",
-    "at": "2026-11-22 03:33"
-   },
-   {
-    "k": "__init__|1|usSOXL|usSOXS",
     "at": "2026-11-22 03:33"
    },
    {
@@ -1976,14 +2213,6 @@
     "at": "2026-11-25 16:00"
    },
    {
-    "k": "1|usSOXL|usSOXS|2026-11-25 10:30|buy|B",
-    "at": "2026-11-26 08:50"
-   },
-   {
-    "k": "1|usSOXL|usSOXS|2026-11-25 13:30|sell|B",
-    "at": "2026-11-26 08:50"
-   },
-   {
     "k": "3|hk07347|hk07747|2026-11-26|sell|A",
     "at": "2026-11-26 16:00"
    },
@@ -2006,6 +2235,86 @@
    {
     "k": "__init__|4|usGLLD|usDULL",
     "at": "2026-11-27 14:47"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-24 10:00|buy|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-24 10:30|sell|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-24 11:00|buy|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-24 12:00|sell|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-24 15:30|buy|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usYINN|usYANG|2026-11-25 11:30|sell|B",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "__init__|5|usYINN|usYANG",
+    "at": "2026-11-27 15:11"
+   },
+   {
+    "k": "5|usSOXL|usSOXS|2026-11-25 10:30|buy|B",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "5|usSOXL|usSOXS|2026-11-25 13:30|sell|B",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "__init__|5|usSOXL|usSOXS",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-25 12:30|sell|B",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-25 15:30|buy|A",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-25 16:00|sell|A",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-27 10:30|buy|A",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-27 11:30|sell|A",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "__init__|6|usGLLD|usDULL",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "7|usYINN|usYANG|2026-11-24 15:30|buy|B",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "7|usYINN|usYANG|2026-11-25 11:30|sell|B",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "__init__|7|usYINN|usYANG",
+    "at": "2026-11-28 01:31"
+   },
+   {
+    "k": "6|usGLLD|usDULL|2026-11-27 13:00|buy|A",
+    "at": "2026-11-28 02:00"
    }
   ]
  }

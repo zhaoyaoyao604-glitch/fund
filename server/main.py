@@ -37,6 +37,7 @@ WEB = "https://web.ifzq.gtimg.cn/appstock/app"  # minute（分时）
 BARE = "https://web.ifzq.gtimg.cn/appstock/app"  # fqkline（日/周/月K） / mkline（分钟K）
 EM_SUGGEST = "https://searchapi.eastmoney.com/api/suggest/get"  # 东财搜索
 EM_KLINE = "https://push2his.eastmoney.com/api/qt/stock/kline/get"  # 东财日/分钟K：ifzq 全域被 WAF 挑战时的兜底源
+EM_US_SECIDS = ("105.", "106.", "107.")  # 东财美股市场号：105 纳斯达克 / 106 纽交所 / 107 美交所（DULL、GLLD 都在 107）
 EM_SECID = {"sh": "1.", "sz": "0.", "hk": "116."}  # 东财市场号：沪/深/港（us 走独立链路）
 EM_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"  # 东财网页端公开 token
 QT = "https://qt.gtimg.cn/q="  # 腾讯实时报价（GBK文本），美股补当日活动K线用
@@ -511,6 +512,66 @@ async def em_kline(symbol, period, cnt):
     return rows
 
 
+_US_SECID_CACHE = {}  # symbol -> 东财市场号前缀：探测成功一次就记住，后续别再撞另外两个
+
+
+def _us_dst_on(dt):
+    # 美东是否在夏令时（入参是美东当地 naive 时间）：3 月第二个周日 02:00 ~ 11 月第一个周日 02:00
+    def nth_sun(y, m, k):
+        d = datetime.date(y, m, 1)
+        return d + datetime.timedelta(days=(6 - d.weekday()) % 7 + 7 * (k - 1))
+    start = datetime.datetime.combine(nth_sun(dt.year, 3, 2), datetime.time(2))
+    end = datetime.datetime.combine(nth_sun(dt.year, 11, 1), datetime.time(2))
+    return start <= dt < end
+
+
+def _us_east_serial(bj):
+    # 东财分钟K时间戳是北京时间：换算成美东再压成 12 位紧凑串，与新浪源（美东 09:30~16:00）落在同一时间轴。
+    # 北京 = UTC+8；美东夏令时 UTC-4（差 12h）、冬令时 UTC-5（差 13h）
+    try:
+        dt = datetime.datetime.strptime(str(bj)[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return ""
+    east = dt - datetime.timedelta(hours=13)
+    if _us_dst_on(east):
+        east = dt - datetime.timedelta(hours=12)
+    return east.strftime("%Y%m%d%H%M")
+
+
+async def em_us_min_rows(symbol, period):
+    # 东财美股分钟K：免费源里唯一对 usDULL 这类冷门反向 ETN 也逐桶出全的通道（新浪只给有成交的时段，一天才 4~8 根）。
+    # 不复权（fqt=0，与新浪 getMinK 同口径）；东财按市场号分 105/106/107，未知代码逐个探测一次后缓存
+    klt = {"m1": 1, "m5": 5, "m15": 15, "m30": 30, "m60": 60}.get(period)
+    if not klt:
+        raise HTTPException(400, "东财源不支持该周期")
+    code = symbol[2:]
+    pref = _US_SECID_CACHE.get(symbol)
+    for pfx in ([pref] if pref else list(EM_US_SECIDS)):
+        url = (f"{EM_KLINE}?secid={pfx}{code}&ut={EM_TOKEN}"
+               f"&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56"
+               f"&klt={klt}&fqt=0&end=20500101&lmt=1000")
+        try:
+            d = await asyncio.to_thread(_curl_json, url)  # 东财掐 Python 客户端，只能借系统 curl
+        except Exception:
+            continue
+        ks = ((d.get("data") or {}).get("klines")) or []
+        if not ks:
+            continue
+        _US_SECID_CACHE[symbol] = pfx
+        rows = []
+        for item in ks:
+            f = item.split(",")
+            if len(f) < 6:
+                continue
+            t = _us_east_serial(f[0])
+            if not t:
+                continue
+            rows.append([t, f[1], f[2], f[3], f[4], f[5]])  # 与新浪一致：[时间,开,收,高,低,量]
+        if rows:
+            return rows
+    raise HTTPException(502, "东财源没有该美股代码的分钟K（代码有误或该源未收录）")
+
+
 async def sina_kline(symbol, period, cnt):
     # 新浪A股K线（末级兜底，仅 sh/sz）：腾讯被 WAF 挑战 + 东财限流时仍能出图。
     # 注意新浪是不复权价，除权日附近历史K线与腾讯/东财的前复权口径会有差异（服务恢复即回到主源）
@@ -899,7 +960,14 @@ async def us_kline(symbol, period, limit, start, end):
     return {"symbol": symbol, "period": period, "klines": rows, "ind": ind, "tail": tail}
 
 
-async def us_min_rows(symbol, period):
+async def us_min_rows(symbol, period, src=""):
+    # src="em"（只有反手页会传）：新浪对 usDULL 这类冷门反向 ETN 只给有成交的时段，东财逐桶出全；
+    # 东财拿不到就静默回退新浪，保证页面上始终有图
+    if src == "em":
+        try:
+            return await em_us_min_rows(symbol, period)
+        except HTTPException:
+            pass
     # 新浪美股分钟K：一次只给最近约 1023 根（m5 约两周、m15 约两月、m30 约一季、m60 约半年），
     # 不支持翻页。时间戳（美东 09:30~16:00）转成腾讯口径的 12 位紧凑串 YYYYMMDDHHMM，
     # 与 A股/港股分钟K 在 /api/kline 输出里完全一致，前端无需分流处理
@@ -927,9 +995,9 @@ async def us_min_rows(symbol, period):
     return rows
 
 
-async def us_min_kline(symbol, period, limit, start, end):
+async def us_min_kline(symbol, period, limit, start, end, src=""):
     # 美股分钟K（不复权）：指标同样先在全体取数上算（天然含预热段），再按窗口/区间切片对齐
-    raw = await us_min_rows(symbol, period)
+    raw = await us_min_rows(symbol, period, src)
     ind = indicators([float(r[2]) for r in raw])
     if start or end:
         s, e = start.replace("-", ""), end.replace("-", "")
@@ -1040,13 +1108,13 @@ async def health():
 
 @app.get("/api/kline")
 async def kline(symbol: str = Query(...), period: str = "day", limit: int = 300,
-                start: str = "", end: str = ""):
+                start: str = "", end: str = "", src: str = ""):
     hk_days = None  # 仅港股分钟K 赋值：实际覆盖的交易日数（日K/美股分支保持 None）
     if symbol.startswith("us"):
         if period in DAY_PERIODS:
             return await us_kline(symbol, period, limit, start, end)
-        if period in MIN_PERIODS:  # 分钟K走新浪 getMinK（腾讯 mkline 不收 us 代码）
-            return await us_min_kline(symbol, period, limit, start, end)
+        if period in MIN_PERIODS:  # 分钟K默认走新浪 getMinK（腾讯 mkline 不收 us 代码）；src=em 时可切东财（仅反手页）
+            return await us_min_kline(symbol, period, limit, start, end, src)
         return {"error": f"period 只支持: {sorted(DAY_PERIODS | MIN_PERIODS)}"}
     if period in DAY_PERIODS:
         cnt = 800 if (start or end) else limit + MA_WARM  # 筛选态多取防目标区间落在窗口外；平时多取供均线预热
@@ -2061,7 +2129,7 @@ def _bt_day_legs(rows_a, ind_a, sym_a, mkt_a, rows_b, ind_b, sym_b, mkt_b, capit
 async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
                    capital: float = 100000.0, each: float = 10000.0,
                    name: str = "", save: bool = True, tf: str = "day", p: str = "", pair: str = "",
-                   full: bool = False, half: bool = False):
+                   full: bool = False, half: bool = False, src: str = ""):
     if capital <= 0 or each <= 0:
         return {"error": "本金与单次买入金额需大于 0"}
     st_tf = BT_STRATS.get(tf)
@@ -2071,7 +2139,7 @@ async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
         if p not in SR_LIMITS:
             return {"error": "止损反手的 K 线周期只支持 m1 / m5 / m15 / m30 / m60 / day"}
         st_tf = {"period": p, "label": f"止损反手（{p}）", "limit": SR_LIMITS[p]}
-    d = await kline(symbol, st_tf["period"], st_tf["limit"], start, end)  # 复用 kline 取数口径（含均线预热与区间切片）
+    d = await kline(symbol, st_tf["period"], st_tf["limit"], start, end, src)  # 复用 kline 取数口径（含均线预热与区间切片）；src 决定美股分钟K走哪个源
     if d.get("error"):
         return d
     rows = d.get("klines") or []
@@ -2083,7 +2151,7 @@ async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
     if tf == "sr5" and pair and half and st_tf["period"] != "day":
         # v16「半额&止损反手&风险」的分钟档：双账户各半本金 + MA3 上行/实体顶抬升判据，走 bt_run_pair_half；
         # 日档不走这里（日档两条腿各自独立重演，半额档在 _bt_day_legs 里按 fund="risk" 处理）
-        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end)
+        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end, src)
         rows_b = db.get("klines") or []
         if st_tf["period"] != "day":
             rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in rows_b]
@@ -2104,7 +2172,7 @@ async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
                            rows_b, ind_b, pair, _mkt_of(pair), capital, each,
                            full=full, half=half)
     elif tf == "sr5" and pair:  # 跨标的反手：symbol=上方标的（信号源），pair=下方反向标的
-        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end)
+        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end, src)
         rows_b = db.get("klines") or []
         if st_tf["period"] != "day":
             rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in rows_b]
@@ -3017,13 +3085,21 @@ PUSH_CFG_PATH = Path(__file__).resolve().parent / "push.json"
 # 反手提醒的默认文案（用户口径：两个标的都写成「中文名+代码」，各自带买卖时点）。
 # push.json 含各通道 webhook 密钥、不入库，所以模板正文放在代码里当兜底：新机器 clone、云端新部署
 # 都能直接按正确口径发。弹窗里一旦写过就落进 push.json 的 last_msg 并优先于它（写空串＝仍按默认信号各发一条）。
-DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}} "
-                    "{{标的1的中英文名+买/卖时点}}{{标的2的中英文名+买/卖时点}}")
+DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}}\n"
+                    "{{标的1的中英文名+买/卖时点}}\n"
+                    "{{标的2的中英文名+买/卖时点}}")
+# 老版本内建的默认模板（两条腿挤在一行）：push.json 里已经落过这份字符串的老机器，
+# 读配置时就地换成上面的新版，不用手工改文件；用户自己写过的文案一律不动。
+_OLD_DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}} "
+                         "{{标的1的中英文名+买/卖时点}}{{标的2的中英文名+买/卖时点}}")
+# src：美股分钟K的取数源，必须与反手页「数据源」同源（空/sina=新浪，em=东财）。
+# 不同源时冷门美股（usDULL 这类一天只成交几根的）推送信号会和页面差一两根，
+# 用户看到的就是「飞书的买卖点跟实际不一样」。
 PUSH_DEFAULT = {"channel": "", "serverchan": "", "pushplus": "", "wxpusher_app": "",
                 "wxpusher_uid": "", "wecom": "", "feishu": "", "feishu_secret": "",
                 "p": "m60", "full": True, "mode": "full",
                 "capital": 100000.0, "pairs": [["usSOXS", "usSOXL"]], "poll": 30,
-                "toast": True, "days": 3, "last_msg": DEFAULT_LAST_MSG}
+                "toast": True, "days": 3, "src": "", "last_msg": DEFAULT_LAST_MSG}
 # 提醒档位（与反手页三个策略按钮一一对应）：full=全额&趋势安全 / batch=分批&止损反手&安全 / half=半额&止损反手&风险
 PUSH_MODES = {"full": "全额&趋势安全", "batch": "分批&止损反手&安全", "half": "半额&止损反手&风险"}
 PUSH_PNAME = {"m1": "1分", "m5": "5分", "m15": "15分", "m30": "30分", "m60": "60分", "day": "日"}
@@ -3173,6 +3249,10 @@ def _push_cfg():
         cfg.update(json.loads(PUSH_CFG_PATH.read_text(encoding="utf-8")))
     except Exception:
         pass
+    # 去空白再比：老机器 push.json 里那份默认模板可能多/少几个空格（曾手工改过），
+    # 逐字比较会漏，去掉所有空白后比较才认得出「这就是默认模板、不是用户自己写的」
+    if "".join(str(cfg.get("last_msg") or "").split()) == "".join(_OLD_DEFAULT_LAST_MSG.split()):
+        cfg["last_msg"] = DEFAULT_LAST_MSG   # 老默认模板 → 新版（两条腿各一行）
     pairs = []
     for pr in cfg.get("pairs") or []:
         if isinstance(pr, (list, tuple)) and len(pr) >= 2 and pr[0] and pr[1]:
@@ -3258,8 +3338,8 @@ async def _push_run_rule(con, cfg, rule):
     mode, p, rid = rule["mode"], rule["p"], rule["id"]
     for a, b in rule["pairs"]:
         try:
-            da = await kline(a, p, SR_LIMITS[p], "", "")
-            db = await kline(b, p, SR_LIMITS[p], "", "")
+            da = await kline(a, p, SR_LIMITS[p], "", "", cfg.get("src") or "")
+            db = await kline(b, p, SR_LIMITS[p], "", "", cfg.get("src") or "")
         except Exception as e:
             st["err"] = f"{a}/{b} 取数失败：{type(e).__name__}"
             continue
@@ -3514,15 +3594,15 @@ def _push_tpl_render(text, ctx):
     return "".join(out)
 
 
-async def _push_rule_now(rule):
+async def _push_rule_now(rule, src=""):
     # 只读预演：用与该条提醒完全相同的引擎跑一遍，取「最后一根已收盘 K 线」上的信号。
     # 不写 push_sent、不发消息：只给「发测试消息」看当下到底该买还是该卖。
     a, b = rule["pairs"][0]
     p = rule["p"]
     st = {"lines": [], "err": None, "at": ""}
     try:
-        da = await kline(a, p, SR_LIMITS[p], "", "")
-        db = await kline(b, p, SR_LIMITS[p], "", "")
+        da = await kline(a, p, SR_LIMITS[p], "", "", src)
+        db = await kline(b, p, SR_LIMITS[p], "", "", src)
     except Exception as e:
         st["err"] = f"取数失败（{type(e).__name__}）"
         return st
@@ -3696,7 +3776,7 @@ async def push_preview(text: str = "", id: str = "", mode: str = "", p: str = ""
     cfg = _push_cfg()
     rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label)
     names = await _sym_names(rule["pairs"][0])
-    now = await _push_rule_now(rule)
+    now = await _push_rule_now(rule, cfg.get("src") or "")
     ctx = _push_tpl_ctx(rule, names, now.get("trades"), now.get("pos"))
     return {"ok": not now.get("err"), "custom": True,
             "title": _push_title(rule, names),
@@ -3720,7 +3800,7 @@ async def push_test(text: str = "", id: str = "", mode: str = "", p: str = "",
         # 填值用的提醒：弹窗里载入的那条记录，再用表单上的值覆盖（未保存也能按眼前的值计算）
         rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label)
         names = await _sym_names(rule["pairs"][0])
-        now = await _push_rule_now(rule)   # 同一条提醒的只读预演：拿到两条腿各自的最近买/卖时点
+        now = await _push_rule_now(rule, cfg.get("src") or "")   # 同一条提醒的只读预演：拿到两条腿各自的最近买/卖时点
         body_txt = _push_tpl_render(custom, _push_tpl_ctx(rule, names, now.get("trades"), now.get("pos")))
         head = _push_title(rule, names)
         body = body_txt + "\n" + _push_src()
@@ -3781,6 +3861,7 @@ async def push_cfg_get():
             "channel": cfg.get("channel") or "",
             "feishu": bool((cfg.get("feishu") or "").strip()),
             "capital": cfg["capital"], "poll": cfg["poll"], "toast": bool(cfg.get("toast")),
+            "src": cfg.get("src") or "",
             "rules": _push_rules_view(cfg["rules"]),
             "modes": [{"k": k, "t": v} for k, v in PUSH_MODES.items()],
             "periods": [{"k": k, "t": PUSH_PNAME[k]} for k in SR_LIMITS if k in PUSH_PNAME]}
@@ -3907,6 +3988,22 @@ async def push_rules_del(payload: dict):
     if not cur.rowcount:
         raise HTTPException(404, "没有这条提醒策略")
     return {"ok": True, "rules": _push_rules_view(_push_db_rules())}
+
+
+@app.post("/api/push/src")
+async def push_src_set(payload: dict):
+    # 反手页切「数据源」时同步过来：推送与页面同源，两边算出的买卖点才对得上。
+    # 只改 push.json 的 src 一个字段，webhook 密钥与提醒记录原样保留；下一轮扫描即生效，不用重启
+    v = str((payload or {}).get("src") or "").strip().lower()
+    if v not in ("", "sina", "em"):
+        raise HTTPException(400, "数据源只支持 sina / em")
+    raw = _push_load_raw()
+    raw["src"] = v
+    try:
+        PUSH_CFG_PATH.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        raise HTTPException(500, f"写推送配置失败：{type(e).__name__}")
+    return {"ok": True, "src": v}
 
 
 @app.post("/api/push/cfg")

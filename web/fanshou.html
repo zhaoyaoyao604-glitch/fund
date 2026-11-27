@@ -106,6 +106,14 @@
     font: 13px/1.4 "Inter", -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   }
   .kc-range input:focus { outline: none; border-color: var(--amber); }
+  /* 数据源选择器（仅反手页）：与时间范围同一套控件观感 */
+  .kc-src { display: flex; align-items: center; gap: 8px; }
+  .kc-src select {
+    background: var(--bg-soft); color: var(--tx-2);
+    border: var(--bd-1); border-radius: 4px; padding: 3px 7px;
+    font: 13px/1.4 "Inter", -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .kc-src select:focus { outline: none; border-color: var(--amber); }
   .kc-clr {
     background: transparent; color: var(--tx-4); border: 0;
     font-size: 13px; cursor: pointer; padding: 2px 4px;
@@ -322,6 +330,13 @@
           <input type="date" id="dend" title="结束日期" />
           <button class="kc-clr" id="dclr" title="清除时间范围">清除</button>
         </span>
+        <span class="kc-src">
+          <span class="kc-tag">数据源</span>
+          <select id="kapi" title="仅反手页生效：美股分钟K的取数源。新浪为默认（活跃标的完整）；东财对 usDULL 这类冷门反向 ETN 也逐桶出全，时间已换算成美东">
+            <option value="sina">新浪</option>
+            <option value="em">东财</option>
+          </select>
+        </span>
         <span class="kc-btns">
         <button class="kc-srbtn" id="kc-full" title="全额&amp;趋势安全：买入判定与「分批&amp;止损反手&amp;安全」完全一致（MA5/MA85 + 实体底 + 收盘站上MA5/MA20 + 箱体顶底双抬），只换资金口径——一次把可用资金全额买入，卖出时仍一次性全额卖出；换向时全部转仓。卖出四条：① 收盘跌破 MA20；② 收盘跌破 MA85；③ 当根箱体顶底同时低于前一根；④ 当根是阴线、实体底跌进上一根实体的下 1/5 区间（底 < 前底 + 前高×1/5），且 MA3 拐头向下（当根 MA3 < 前一根）→ 当根全平。成本按单边 0.05% 扣。日档与分钟档同一资金口径：日档同样一次满仓/全平，K 线周期只决定喂进公式的涨跌粒度。">全额&amp;趋势安全</button>
         <button class="kc-srbtn" id="kc-sr" title="止损反手回测（跨标的）：先确定上下标的与时间范围，点此才加载下方图表；两条腿各看自己的 MA5/MA20/MA85，共用 10 万本金。买入：该标的当根 MA5 站上 MA85、K 柱实体底也在 MA85 上方、收盘价站回 MA5 之上、收盘价在 MA20 上方、且当根箱体顶和底都比前一根高才买 1 万，没掉下去就每根再加 1 万，最多加到 10 万；两边都满足时比乖离取强的。卖出：持仓标的收盘价跌破它自己的 MA20 或 MA85（两条线并存，先破哪条算哪条），或当根箱体顶和底同时低于前一根（渠道下移）就当根全部卖出，当根不再买回；卖掉后价格没重新站回 MA20 上方就一直不买回（下降通道不接）。成本按单边 0.05% 扣。日/分钟各周期同一资金口径，周期只喂数据。">分批&amp;止损反手&amp;安全</button>
@@ -438,6 +453,7 @@ const API_BASE = (location.protocol === "file:" ||
   ? "http://127.0.0.1:8000" : "";
 
 let period = "day";   // 默认日档：打开页面先看日K（星标只是各档位的推荐标记，不决定默认周期）
+let kapi = "sina";    // 美股分钟K取数源：sina=新浪（默认）/ em=东财；只有本页能切，别的页面一律新浪
 let dstart = "", dend = "";   // 时间范围（YYYY-MM-DD，空=不限）
 let autoRange = true;          // 仅在“从未定过日期”时为 true：首帧自动填一次；填好/手选/恢复后一律为 false，切周期切策略都不再动
 // 最后一次生效的时间范围落本浏览器：刷新/重开页面沿用，不再回默认
@@ -449,6 +465,26 @@ function loadRangePref() {
   try {
     const o = JSON.parse(localStorage.getItem(FS_RANGE_KEY) || "null");
     if (o && /^\d{4}-\d{2}-\d{2}$/.test(o.s || "") && /^\d{4}-\d{2}-\d{2}$/.test(o.e || "")) return o;
+  } catch (e) { /* 坏值当没有 */ }
+  return null;
+}
+// 上次的筛选状态（标的对/周期/档位/是否已出图）一起落本浏览器：刷新后按原样恢复，不用重新选一遍
+const FS_STATE_KEY = "kp_fs_state";
+function saveStatePref() {
+  try {
+    localStorage.setItem(FS_STATE_KEY, JSON.stringify({ a: A.sym, b: B.sym, p: period, m: srMode, on: srOn, s: kapi }));
+  } catch (e) { /* 隐私模式不可写：忽略 */ }
+}
+function loadStatePref() {
+  try {
+    const o = JSON.parse(localStorage.getItem(FS_STATE_KEY) || "null");
+    if (!o || typeof o !== "object") return null;
+    const okSym = v => /^(us|hk|sh|sz)[0-9a-zA-Z.]+$/.test(String(v || ""));
+    if (!okSym(o.a) || !okSym(o.b)) return null;
+    if (!PERIODS.some(x => x[0] === o.p)) return null;
+    if (["full", "batch", "half"].indexOf(o.m) < 0) return null;
+    o.s = o.s === "em" ? "em" : "sina";   // 老存档没这个字段：按默认新浪处理
+    return o;
   } catch (e) { /* 坏值当没有 */ }
   return null;
 }
@@ -509,7 +545,10 @@ async function fetchNames(syms) {
   need.forEach(s => { if (SYM_NAMES[s] === undefined) SYM_NAMES[s] = ""; });
 }
 function nameOf(sym, name) {
-  const v = name || SYM_NAMES[sym] || NAMES[sym] || "";
+  // 只认含中文的名字：上游对美股常给「MicroSectors Gold 3X Leveraged」这类英文全名，又长又难认，
+  // 一律当没有，退回 /api/names 解析出的中文名；中文名也取不到就只显示代码
+  const cn = s => /[\u4e00-\u9fff]/.test(String(s || "")) ? String(s) : "";
+  const v = cn(name) || cn(SYM_NAMES[sym]) || cn(NAMES[sym]);
   return v === sym ? "" : v;   // 后端兜底会把无中文名的代码原样返回：别再显示一遍
 }
 
@@ -850,6 +889,7 @@ function renderTabs() {
       if (b.dataset.p === period) return;
       period = b.dataset.p;
       renderTabs();
+      saveStatePref();   // 周期也落本机：刷新后停在同一档 K 线
       // 切周期只换取数档位，一律不动时间范围（用户已定过的日期必须原样保留）
       if (srOn) load(); else tip("请先确定上/下标的与时间范围，再点三个策略按钮之一");
     };
@@ -931,7 +971,7 @@ async function loadSr(seq) {
     const dr = (dstart || dend) ? `&start=${dstart}&end=${dend}` : "";
     // 三档按钮各一个开关：full=1 走全额档，half=1 走半额风险档（判据与资金模型都不同），都不传即分批档
     const modeQ = srMode === "full" ? "&full=true" : srMode === "half" ? "&half=true" : "";
-    const r = await getJSON(`/api/backtest?symbol=${A.sym}&tf=sr5&p=${period}&capital=100000&save=false&pair=${B.sym}${modeQ}${dr}`);
+    const r = await getJSON(`/api/backtest?symbol=${A.sym}&tf=sr5&p=${period}&capital=100000&save=false&pair=${B.sym}${modeQ}${dr}&src=${kapi}`);
     if (seq !== loadSeq) return;   // 过期响应（用户已经切了周期/档位）：不许覆盖新结果
     sr = r; srErr = "";
   } catch (e) {
@@ -973,7 +1013,7 @@ async function load() {
   try {
     const lim = SR_LIMIT[period] || 300;
     const dr = (dstart || dend) ? `&start=${dstart}&end=${dend}` : "";
-    const ku = s => `/api/kline?symbol=${s}&period=${period}&limit=${lim}${dr}`;
+    const ku = s => `/api/kline?symbol=${s}&period=${period}&limit=${lim}${dr}&src=${kapi}`;
     // 两条 K 线与回测并行取：同周期同根数，标记才能与上图 K 线一一对上；
     // 下图取数失败只退化成单图，不拖垮整页
     const [da, db] = await Promise.all([
@@ -1076,6 +1116,7 @@ function applyCode(key, v, quiet) {
       if (nm) { t.name = nm; clearHead(key); }
     });
   }
+  saveStatePref();   // 标的改动即落本机：刷新后回到同一对标的
   if (quiet) return;
   if (srOn) load();   // 未点「止损反手」前只记下代码，不取数不画图
 }
@@ -1131,7 +1172,7 @@ function renderDrop(key, msg) {
     `<div class="it${i === st.idx ? " sel" : ""}" data-i="${i}"><span class="nm"></span><span class="cd"></span></div>`).join("");
   el.hidden = false;
   el.querySelectorAll(".it").forEach((b, i) => {
-    b.querySelector(".nm").textContent = st.items[i].name || st.items[i].symbol;
+    b.querySelector(".nm").textContent = nameOf(st.items[i].symbol, st.items[i].name) || st.items[i].symbol;
     b.querySelector(".cd").textContent = st.items[i].symbol;
     b.onmousedown = e => {
       e.preventDefault();   // mousedown：blur 先于 click 会把候选吞掉
@@ -1298,6 +1339,7 @@ async function startSr(mode) {
   $("kc-half").classList.toggle("on", mode === "half");
   renderTabs();   // 星标档位跟着按钮走（半额风险→60分），切按钮当帧就要重画周期行
   srOn = true;
+  saveStatePref();   // 档位与开关落本机：刷新后自动按同一档重跑
   $("kc-plot").hidden = false;
   tip("加载中…");   // 先把反馈给出来：重算交易日/取数都要等接口，不能干等着像死住
   await new Promise(r => requestAnimationFrame(() => r()));   // 等一帧：容器刚从 hidden 变可见，立即 init 容易量到 0 宽高
@@ -1343,7 +1385,7 @@ function arDropPaint(k, msg) {
     `<div class="it${i === st.idx ? " sel" : ""}" data-i="${i}"><span class="nm"></span><span class="cd"></span></div>`).join("");
   el.hidden = false;
   el.querySelectorAll(".it").forEach((b, i) => {
-    b.querySelector(".nm").textContent = st.items[i].name || st.items[i].symbol;
+    b.querySelector(".nm").textContent = nameOf(st.items[i].symbol, st.items[i].name) || st.items[i].symbol;
     b.querySelector(".cd").textContent = st.items[i].symbol;
     b.onmousedown = e => {
       e.preventDefault();   // mousedown：blur 早于 click，否则点击会被收起的下拉吞掉
@@ -1669,8 +1711,34 @@ $("kc-half").onclick = () => startSr("half");
 
 bindCode($("symA"), "A");
 bindCode($("symB"), "B");
+// 数据源切换：换完立即按新源重跑当前设置，并把源同步给后端（飞书推送同源），不用再点策略按钮
+$("kapi").onchange = () => {
+  kapi = $("kapi").value === "em" ? "em" : "sina";
+  saveStatePref();
+  // 同步后端：不同源的话页面看东财、飞书按新浪，买卖点会差一两根
+  sendJSON("/api/push/src", { src: kapi }).catch(() => {});
+  if (srOn) load(); else tip(`数据源已切到${kapi === "em" ? "东财" : "新浪"}，点策略按钮后按该源取数`);
+};
+// 刷新不丢上次筛选：标的/周期/档位先回填，周期行按恢复值重画
+const savedState = loadStatePref();
+if (savedState) {
+  A.sym = savedState.a; B.sym = savedState.b;
+  period = savedState.p; srMode = savedState.m;
+  kapi = savedState.s;
+  $("symA").value = A.sym;
+  $("symB").value = B.sym;
+  $("kapi").value = kapi;
+}
 renderTabs();
 renderLegend();
+// 上次是带着图刷新的：日期就绪就按原档位自动重跑，刷新前后看到同一张图
+function resumeLastRun() {
+  if (!savedState || !savedState.on || !dstart || !dend) return;
+  $("kc-full").classList.toggle("on", srMode === "full");
+  $("kc-sr").classList.toggle("on", srMode === "batch");
+  $("kc-half").classList.toggle("on", srMode === "half");
+  startSr(srMode);
+}
 // 打开页面：优先沿用上次用过的时间范围；首次才按当前标的的交易日自动填一次
 const savedRange = loadRangePref();
 if (savedRange) {
@@ -1683,8 +1751,10 @@ if (savedRange) {
     saveRangePref();   // 首帧填的默认区间也算「最近一次」，刷新后照样保留
     if (ok === true) tip(`时间范围已默认近 ${rangeDays()} 个交易日：${dstart} ~ ${dend}（按 ${A.sym} 日K的实际交易日，周末与节假日不算）`);
     else if (ok === "fallback") tip(`日K暂时取不到，时间范围先按最近 ${rangeDays()} 个工作日填为：${dstart} ~ ${dend}（稍后重开页面会按真实交易日重算）`, true);
+    resumeLastRun();
   });
 }
+resumeLastRun();
 window.addEventListener("resize", () => {
   if (!chart) return;
   chart.resize();
