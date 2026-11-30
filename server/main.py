@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -73,7 +74,64 @@ DB_PATH = Path(__file__).resolve().parent / "cards.db"
 # 跨设备同步：业务表整体导出成 JSON 快照放 data/ 目录跟代码一起走，换机器后 git pull + POST /api/import 即还原
 DATA_FILE = DB_PATH.parent.parent / "data" / "fund-data.json"
 SYNC_TABLES = ("cards", "cards_live", "orders", "orders_live", "orders_audit", "account", "prefs",
-               "promo", "drawings", "backtests", "recent_sym", "push_rules", "push_sent")
+               "promo", "drawings", "backtests", "recent_sym", "push_rules", "push_sent",
+               "push_points", "strategies")
+# 策略买卖点快照表的 DDL：放在这里是因为 _init_db（进程启动即执行）就要建它，
+# 不能等文件后半的推送函数定义完再建
+PUSH_POINTS_DDL = ("CREATE TABLE IF NOT EXISTS push_points ("
+                   "id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER NOT NULL, "
+                   "cond TEXT NOT NULL, mode TEXT NOT NULL, p TEXT NOT NULL, "
+                   "pair_a TEXT NOT NULL, pair_b TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', "
+                   "start_day TEXT NOT NULL DEFAULT '', end_day TEXT NOT NULL DEFAULT '', "
+                   "src TEXT NOT NULL DEFAULT '', point_at TEXT NOT NULL, "
+                   "side TEXT NOT NULL, leg TEXT NOT NULL DEFAULT '', sym TEXT NOT NULL, "
+                   "price REAL NOT NULL DEFAULT 0, qty REAL NOT NULL DEFAULT 0, "
+                   "amount REAL NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', "
+                   "created TEXT NOT NULL, updated TEXT NOT NULL, "
+                   "UNIQUE(rule_id, cond, point_at, side, leg))")
+# ---------- 策略表：三档买卖规则的唯一事实源 ----------
+# 页面三个按钮、/api/backtest、提醒扫描与重算四处都从这张表取规则执行，不再各自读模块级 SR_* 常量，
+# 避免「页面一套、提醒一套」的口径分叉（用户口径：策略本身固定，随时可切的只有标的与时间范围）。
+# SR_* 常量退化为建表/兜底默认值，改规则一律改表里这一行，代码不再各写一份。
+STRATEGIES_DDL = ("CREATE TABLE IF NOT EXISTS strategies ("
+                  "id TEXT PRIMARY KEY, name TEXT NOT NULL, engine TEXT NOT NULL, "
+                  "capital_mode TEXT NOT NULL, each REAL NOT NULL DEFAULT 10000, "
+                  "ma_fast INTEGER NOT NULL DEFAULT 5, ma_slow INTEGER NOT NULL DEFAULT 85, "
+                  "ma_mid INTEGER NOT NULL DEFAULT 20, ma3 INTEGER NOT NULL DEFAULT 3, "
+                  "buy_close_gt_fast INTEGER NOT NULL DEFAULT 0, buy_close_gt_mid INTEGER NOT NULL DEFAULT 0, "
+                  "buy_body_gt_slow INTEGER NOT NULL DEFAULT 0, buy_box_up INTEGER NOT NULL DEFAULT 0, "
+                  "buy_ma3_up INTEGER NOT NULL DEFAULT 0, buy_top_up INTEGER NOT NULL DEFAULT 0, "
+                  "sell_below_mid INTEGER NOT NULL DEFAULT 0, sell_below_slow INTEGER NOT NULL DEFAULT 0, "
+                  "sell_box_dn INTEGER NOT NULL DEFAULT 0, sell_bear_box INTEGER NOT NULL DEFAULT 0, "
+                  "sell_top_dn INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0.0005, "
+                  # 份额比例（表里写清楚每次买卖多少）：buy_pct=每次买入用掉「本次可用额度」的百分比
+                  # （可用额度由 capital_mode 决定：all_in=全部可用现金 / each=每笔上限 / half_split=该腿现金），
+                  # sell_pct=触发卖出时卖掉持仓的百分比（100=全平）。引擎一律读这两列，不再写死。
+                  "buy_pct REAL NOT NULL DEFAULT 100, sell_pct REAL NOT NULL DEFAULT 100, "
+                  "on_ INTEGER NOT NULL DEFAULT 1, note TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL)")
+# 三档种子：数值与改造前各引擎里写死的开关逐项一致，保证换成表驱动后回测数字不变。
+# engine: pair=bt_run_pair（full/batch 共用，只换资金口径）、pair_half=bt_run_pair_half（双账户各半）
+# capital_mode: all_in=一次打满全部可用现金 / each=每根 each 元逐根加仓 / half_split=每腿各半本金一次打满
+SEED_STRATEGIES = [
+    ("full", "全额&趋势安全", "pair", "all_in", 10000.0, 5, 85, 20, 3, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 100.0, 100.0,
+     "买入：MA5>MA85、实体底>MA85、收盘>MA5、收盘>MA20、箱体顶底双抬；"
+     "买入份额：可用现金 100%（一次打满全部本金）；"
+     "卖出四选一：收盘破MA20、破MA85、箱体顶底双降、阴线破上一根实体下1/5且MA3下行；"
+     "卖出份额：持仓 100%（全平）"),
+    ("batch", "分批&止损反手&安全", "pair", "each", 10000.0, 5, 85, 20, 3, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 100.0, 100.0,
+     "买入同全额档五道门禁；"
+     "买入份额：每根买满该笔额度（each=1万，即 100% 额度；趋势没坏就逐根加仓）；"
+     "卖出三选一：收盘破MA20、破MA85、箱体顶底双降；卖出份额：持仓 100%（全平）"),
+    ("half", "半额&止损反手&风险", "pair_half", "half_split", 10000.0, 5, 85, 20, 3, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 100.0, 100.0,
+     "本金对半拆两腿各自独立（每腿 50%）；"
+     "买入：MA3上行且当根实体顶>前一根实体顶（不看MA5/MA20/MA85）；"
+     "买入份额：该腿可用现金 100%（一次打满该腿半份本金）；"
+     "卖出：当根实体顶不再抬高；卖出份额：该腿持仓 100%（全平）"),
+]
+STRATEGY_COLS = ("id", "name", "engine", "capital_mode", "each", "ma_fast", "ma_slow", "ma_mid",
+                 "ma3", "buy_close_gt_fast", "buy_close_gt_mid", "buy_body_gt_slow", "buy_box_up",
+                 "buy_ma3_up", "buy_top_up", "sell_below_mid", "sell_below_slow", "sell_box_dn",
+                 "sell_bear_box", "sell_top_dn", "buy_pct", "sell_pct", "note")
 # 首次建库时的种子自选股（BK1134 算力概念是东财板块指数，腾讯源无对应代码，未收入）
 SEED_CARDS = [
     ("sh508060", "南方万国数据REIT"), ("sz159583", "通信ETF"), ("sh000990", "全指消费"),
@@ -197,10 +255,62 @@ def _init_db():
         if "tf" not in [r[1] for r in con.execute("PRAGMA table_info(backtests)").fetchall()]:
             with con:
                 con.execute("ALTER TABLE backtests ADD COLUMN tf TEXT NOT NULL DEFAULT 'day'")
+    # 策略买卖点快照表：启动即建（幂等），避免懒建在事务回滚时留下「已就绪」的假标记
+    with con:
+        con.execute(PUSH_POINTS_DDL)
+    # 策略规则表：三档规则唯一事实源。缺失行按 id 补种，已有行不覆盖（用户改过的规则不被启动冲掉）
+    with con:
+        con.execute(STRATEGIES_DDL)
+        # 老库补列（幂等）：份额比例 buy_pct/sell_pct——表里写清每次买入用掉多少额度、卖出卖掉多少持仓，
+        # 已有行默认 100%（买入打满额度 / 卖出全平），与改造前引擎写死的行为一致
+        _scols = [r[1] for r in con.execute("PRAGMA table_info(strategies)").fetchall()]
+        for _col in ("buy_pct", "sell_pct"):
+            if _col not in _scols:
+                con.execute(f"ALTER TABLE strategies ADD COLUMN {_col} REAL NOT NULL DEFAULT 100")
+        now_s = datetime.datetime.now().strftime(TS_FMT)
+        for row in SEED_STRATEGIES:
+            con.execute("INSERT OR IGNORE INTO strategies (" + ", ".join(STRATEGY_COLS) + ", updated) "
+                        "VALUES (" + ", ".join(["?"] * (len(STRATEGY_COLS) + 1)) + ")", row + (now_s,))
+        # note 文案是代码生成的口径说明：旧行里还没有「份额」说明时用新种子覆盖（判据是缺关键词，不覆盖手写内容）
+        for row in SEED_STRATEGIES:
+            con.execute("UPDATE strategies SET note=? WHERE id=? AND instr(note, '份额')=0",
+                        (row[STRATEGY_COLS.index("note")], row[0]))
     con.close()
 
 
 _init_db()
+
+
+# ---------- 策略规则表：读取与展示（三档规则的唯一事实源） ----------
+def _strategy_get(sid):
+    # 按 id 取一行规则；库里没有就返回 None，调用方退回模块级 SR_* 常量兜底
+    con = _conn()
+    try:
+        r = con.execute("SELECT * FROM strategies WHERE id=?", (str(sid or ""),)).fetchone()
+    finally:
+        con.close()
+    return dict(r) if r else None
+
+
+def _strategy_list():
+    con = _conn()
+    try:
+        return [dict(r) for r in con.execute("SELECT * FROM strategies ORDER BY rowid").fetchall()]
+    finally:
+        con.close()
+
+
+def _strat_on(st, key, default=False):
+    # 表里的布尔开关都是 0/1 整数：缺行/缺列时用代码里的默认值，避免表没建好就整个策略失效
+    if not st or st.get(key) is None:
+        return default
+    return bool(int(st.get(key)))
+
+
+def _strat_num(st, key, default):
+    if not st or st.get(key) is None:
+        return default
+    return st.get(key)
 
 
 # ---------- 页面作用域：hist=历史模拟仓（原表），live=实时跟随仓（表名加 _live 后缀） ----------
@@ -546,16 +656,21 @@ async def em_us_min_rows(symbol, period):
         raise HTTPException(400, "东财源不支持该周期")
     code = symbol[2:]
     pref = _US_SECID_CACHE.get(symbol)
+    why = ""  # 逐市场号探测的失败原因：连不上和「该源没这只票」要分开报，否则一律说成代码有误会误导排障
     for pfx in ([pref] if pref else list(EM_US_SECIDS)):
         url = (f"{EM_KLINE}?secid={pfx}{code}&ut={EM_TOKEN}"
                f"&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56"
                f"&klt={klt}&fqt=0&end=20500101&lmt=1000")
         try:
             d = await asyncio.to_thread(_curl_json, url)  # 东财掐 Python 客户端，只能借系统 curl
-        except Exception:
+        except Exception as e:
+            # curl 返回体为空/被掐断时 json.loads 抛 ValueError、超时抛 TimeoutExpired：都属网络层失败
+            why = f"网络连接被断开或超时（{type(e).__name__}）" if isinstance(
+                e, (ValueError, subprocess.TimeoutExpired)) else f"请求异常（{type(e).__name__}）"
             continue
         ks = ((d.get("data") or {}).get("klines")) or []
         if not ks:
+            why = "上游未收录该代码/该周期"
             continue
         _US_SECID_CACHE[symbol] = pfx
         rows = []
@@ -569,7 +684,7 @@ async def em_us_min_rows(symbol, period):
             rows.append([t, f[1], f[2], f[3], f[4], f[5]])  # 与新浪一致：[时间,开,收,高,低,量]
         if rows:
             return rows
-    raise HTTPException(502, "东财源没有该美股代码的分钟K（代码有误或该源未收录）")
+    raise HTTPException(502, why or "东财源没有该美股代码的分钟K（代码有误或该源未收录）")
 
 
 async def sina_kline(symbol, period, cnt):
@@ -962,12 +1077,16 @@ async def us_kline(symbol, period, limit, start, end):
 
 async def us_min_rows(symbol, period, src=""):
     # src="em"（只有反手页会传）：新浪对 usDULL 这类冷门反向 ETN 只给有成交的时段，东财逐桶出全；
-    # 东财拿不到就静默回退新浪，保证页面上始终有图
+    # 东财拿不到就回退新浪，保证页面上始终有图。但必须把「实际用的是哪个源 + 为什么没切过去」一并回传：
+    # 早先这里静默降级，前端切了数据源拿到的还是新浪的同一份数据，看起来就是「切换数据源毫无变化」
+    # 返回三元组 (rows, 实际源, 降级原因)
     if src == "em":
         try:
-            return await em_us_min_rows(symbol, period)
-        except HTTPException:
-            pass
+            return (await em_us_min_rows(symbol, period)), "em", ""
+        except HTTPException as e:
+            # 降级取新浪（不带 src，不会再试一次东财）；递归回来同样是三元组，只留 rows
+            rows, _, _ = await us_min_rows(symbol, period)
+            return rows, "sina", str(e.detail)
     # 新浪美股分钟K：一次只给最近约 1023 根（m5 约两周、m15 约两月、m30 约一季、m60 约半年），
     # 不支持翻页。时间戳（美东 09:30~16:00）转成腾讯口径的 12 位紧凑串 YYYYMMDDHHMM，
     # 与 A股/港股分钟K 在 /api/kline 输出里完全一致，前端无需分流处理
@@ -992,12 +1111,12 @@ async def us_min_rows(symbol, period, src=""):
         raise HTTPException(502, "美股分钟K源返回异常，请稍后重试")
     if not rows:
         raise HTTPException(422, "该代码无美股分钟K数据（代码有误或标的已退市），请核对代码后重试")
-    return rows
+    return rows, "sina", ""
 
 
 async def us_min_kline(symbol, period, limit, start, end, src=""):
     # 美股分钟K（不复权）：指标同样先在全体取数上算（天然含预热段），再按窗口/区间切片对齐
-    raw = await us_min_rows(symbol, period, src)
+    raw, used, src_err = await us_min_rows(symbol, period, src)
     ind = indicators([float(r[2]) for r in raw])
     if start or end:
         s, e = start.replace("-", ""), end.replace("-", "")
@@ -1010,7 +1129,9 @@ async def us_min_kline(symbol, period, limit, start, end, src=""):
         n = len(raw)
         rows = raw[-limit:]
         ind = _ind_slice(ind, n - len(rows), n)
-    return {"symbol": symbol, "period": period, "klines": rows, "ind": ind, "tail": []}
+    # src/src_err：这份 K 线实际走的源（sina/em）与降级原因，前端据此提示「切了东财但回落到新浪」
+    return {"symbol": symbol, "period": period, "klines": rows, "ind": ind, "tail": [],
+            "src": used, "src_err": src_err}
 
 
 async def _em_trends(secid):
@@ -1411,7 +1532,7 @@ def sr_ma(rows, n):
 
 def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
                 ma5_a=None, ma85_a=None, ma5_b=None, ma85_b=None,
-                ma20_a=None, ma20_b=None, full=False, ma3_a=None, ma3_b=None):
+                ma20_a=None, ma20_b=None, full=False, ma3_a=None, ma3_b=None, strat=None):
     # 跨标的止损反手（规则见文件头 SR_* 常量）：两条腿各看自己的均线，当根站上就买、跌破就卖。
     #   入场（v11+v12+v13+v15）：A 的 MA5 > MA85、当根实体底 > MA85、收盘价 > MA5、收盘价 > MA20、
     #     且当根箱体（实体开→收）的顶与底都高于前一根 → target=A；B 同判；
@@ -1425,16 +1546,32 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
     # 资金：两条腿共用一份本金（v8），每笔最多 SR_EACH，趋势没坏就每根再加一笔，卖出一次性全平。
     # full=True（v14，页面「全额策略」按钮）：一次把可用现金全额买入、卖出仍一次性全平，不做每根 1 万的逐根加仓。
     #   全额买满后 cash=0，下一根的入场门禁 cash<=0 自然停手，故不需要额外的“已持仓不加仓”分支。
+    # 交易规则一律从 strategies 表读（strat=_strategy_get(档位)）：门禁开关/均线根数/每笔金额/成本/资金口径
+    # 都在表里，表里没这一档时才退回模块级 SR_* 常量（行为与改造前一致）
+    _req_body = _strat_on(strat, "buy_body_gt_slow", SR_REQ_BODY)
+    _buy_fast = _strat_on(strat, "buy_close_gt_fast", SR_BUY_ABOVE_FAST)
+    _buy_mid = _strat_on(strat, "buy_close_gt_mid", SR_BUY_ABOVE_MID)
+    _req_box_up = _strat_on(strat, "buy_box_up", SR_REQ_BOX_UP)
+    _sell_box_dn = _strat_on(strat, "sell_box_dn", SR_SELL_BOX_DN)
+    _sell_bear = _strat_on(strat, "sell_bear_box", SR_SELL_BEAR_BOX)
+    _cost = float(_strat_num(strat, "cost", SR_COST))
+    _each = float(_strat_num(strat, "each", SR_EACH))
+    # 份额比例也在表里：buy_pct=每次买入用掉本次可用额度的百分比（=100 即打满），
+    # sell_pct=卖出触发时卖掉持仓的百分比（=100 即全平）。缺行时两者都退成 1.0，与改造前写死的行为一致
+    _buy_pct = float(_strat_num(strat, "buy_pct", 100)) / 100.0
+    _sell_pct = float(_strat_num(strat, "sell_pct", 100)) / 100.0
+    if strat:   # 资金口径也由表决定：all_in=一次打满、each=每根 _each 元逐根加仓
+        full = str(strat.get("capital_mode") or "") == "all_in"
     cash = float(capital)
     qty_a, cost_a = 0.0, 0.0    # A 腿：持仓数量 / 当前这一轮累计买入本钱（含成本）
     qty_b, cost_b = 0.0, 0.0    # B 腿：同上
     bmap, batr, bma, bbody, bbox, bprev = {}, {}, {}, {}, {}, {}
     bopen, bm3 = {}, {}
     atr_b = sr_atr(rows_b)
-    ma5b = ma5_b if (ma5_b and len(ma5_b) == len(rows_b)) else sr_ma(rows_b, SR_MA_FAST)
-    ma85b = ma85_b if (ma85_b and len(ma85_b) == len(rows_b)) else sr_ma(rows_b, SR_MA_SLOW)
-    ma20b = ma20_b if (ma20_b and len(ma20_b) == len(rows_b)) else sr_ma(rows_b, SR_MA_MID)
-    ma3b = ma3_b if (ma3_b and len(ma3_b) == len(rows_b)) else sr_ma(rows_b, SR_BEAR_MA)
+    ma5b = ma5_b if (ma5_b and len(ma5_b) == len(rows_b)) else sr_ma(rows_b, int(_strat_num(strat, "ma_fast", SR_MA_FAST)))
+    ma85b = ma85_b if (ma85_b and len(ma85_b) == len(rows_b)) else sr_ma(rows_b, int(_strat_num(strat, "ma_slow", SR_MA_SLOW)))
+    ma20b = ma20_b if (ma20_b and len(ma20_b) == len(rows_b)) else sr_ma(rows_b, int(_strat_num(strat, "ma_mid", SR_MA_MID)))
+    ma3b = ma3_b if (ma3_b and len(ma3_b) == len(rows_b)) else sr_ma(rows_b, int(_strat_num(strat, "ma3", SR_BEAR_MA)))
     ptop_b = pbot_b = None                     # B 自己上一根的箱体（实体）顶/底
     pm3_b = None                               # B 自己上一根的 MA3
     for r, a, f, s, t, m3 in zip(rows_b, atr_b, ma5b, ma85b, ma20b, ma3b):
@@ -1451,10 +1588,10 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
         bprev[k] = (ptop_b, pbot_b)               # B 上一根箱体：按 B 自己的相邻根取，不跟 A 的下标
         ptop_b, pbot_b = top_b, bot_b
     atr_a = sr_atr(rows_a)
-    ma5 = ma5_a if (ma5_a and len(ma5_a) == len(rows_a)) else sr_ma(rows_a, SR_MA_FAST)
-    ma85 = ma85_a if (ma85_a and len(ma85_a) == len(rows_a)) else sr_ma(rows_a, SR_MA_SLOW)
-    ma20 = ma20_a if (ma20_a and len(ma20_a) == len(rows_a)) else sr_ma(rows_a, SR_MA_MID)
-    ma3 = ma3_a if (ma3_a and len(ma3_a) == len(rows_a)) else sr_ma(rows_a, SR_BEAR_MA)
+    ma5 = ma5_a if (ma5_a and len(ma5_a) == len(rows_a)) else sr_ma(rows_a, int(_strat_num(strat, "ma_fast", SR_MA_FAST)))
+    ma85 = ma85_a if (ma85_a and len(ma85_a) == len(rows_a)) else sr_ma(rows_a, int(_strat_num(strat, "ma_slow", SR_MA_SLOW)))
+    ma20 = ma20_a if (ma20_a and len(ma20_a) == len(rows_a)) else sr_ma(rows_a, int(_strat_num(strat, "ma_mid", SR_MA_MID)))
+    ma3 = ma3_a if (ma3_a and len(ma3_a) == len(rows_a)) else sr_ma(rows_a, int(_strat_num(strat, "ma3", SR_BEAR_MA)))
     trades, nav = [], []
     peak, mdd, win, closed, realized_all = float(capital), 0.0, 0, 0, 0.0
     n_a = n_b = 0
@@ -1507,13 +1644,13 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
         su = su + 1 if (slow is None or fast > slow * (1 + SR_MA_BUF)) else 0
         # 买点（v11 实体底门槛 + v12 站上 MA5 + v15 箱体抬升）：均线交叉、实体长在 MA85 上方、
         # 收盘站回 MA5 之上，且当根箱体顶与底都要比前一根高
-        up_a = (su >= SR_CONFIRM and (not SR_REQ_BODY or slow is None or body_a > slow)
-                and (not SR_BUY_ABOVE_FAST or close > fast)
-                and (not SR_BUY_ABOVE_MID or mid is None or close > mid)
-                and (not SR_REQ_BOX_UP or box_up_a))
+        up_a = (su >= SR_CONFIRM and (not _req_body or slow is None or body_a > slow)
+                and (not _buy_fast or close > fast)
+                and (not _buy_mid or mid is None or close > mid)
+                and (not _req_box_up or box_up_a))
         # v17（仅全额档）：阴线 + 实体底跌进上一根实体下 1/5 区间 + MA3 拐头向下 → 当根全平
         m3a = ma3[i] if i < len(ma3) else None
-        bear_a = (SR_SELL_BEAR_BOX and full and i >= 1
+        bear_a = (_sell_bear and full and i >= 1
                   and close < float(r[1])                                    # 阴线：收盘低于开盘
                   and ptop_a is not None and pbot_a is not None
                   and body_a < pbot_a + (ptop_a - pbot_a) * SR_BEAR_FRAC     # 实体底跌破上一根实体下 1/5 位置
@@ -1522,7 +1659,7 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
         # 卖点（用户口径）：K 柱收盘跌破 MA20 或 MA85 任意一条就全卖，不等 MA5 下穿（两条并存、先破哪条算哪条）；
         # v15 起再加：当根箱体顶与底同时低于前一根（渠道下移）也当根全平；v17 再加上面那条阴线卖点（仅全额档）
         dn_a = ((slow is not None and close < slow) or (mid is not None and close < mid)
-                or (SR_SELL_BOX_DN and box_dn_a) or bear_a)
+                or (_sell_box_dn and box_dn_a) or bear_a)
         up_b = dn_b = bear_b = False   # bear_b 先置假：均线预热不足的区间不该因名字未绑定而报错
         if fast_b:   # B 侧只看快线能否算得出；慢线缺失时同样按“没这条线”处理
             fu = fu + 1 if (slow_b is None or fast_b > slow_b * (1 + SR_MA_BUF)) else 0
@@ -1536,16 +1673,16 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
             # v17（仅全额档）：B 腿同一套阴线卖点，MA3 按 B 自己的相邻根取
             bo = bopen.get(date)
             m3_now, m3_prev = bm3.get(date, (None, None))
-            bear_b = (SR_SELL_BEAR_BOX and full and bo is not None and last_b < bo
+            bear_b = (_sell_bear and full and bo is not None and last_b < bo
                       and ptop_b2 is not None and pbot_b2 is not None and body_b is not None
                       and body_b < pbot_b2 + (ptop_b2 - pbot_b2) * SR_BEAR_FRAC
                       and m3_now is not None and m3_prev is not None and m3_now < m3_prev)
-            up_b = (fu >= SR_CONFIRM and (not SR_REQ_BODY or slow_b is None or (body_b is not None and body_b > slow_b))
-                    and (not SR_BUY_ABOVE_FAST or last_b > fast_b)
-                    and (not SR_BUY_ABOVE_MID or mid_b is None or last_b > mid_b)
-                    and (not SR_REQ_BOX_UP or box_up_b))
+            up_b = (fu >= SR_CONFIRM and (not _req_body or slow_b is None or (body_b is not None and body_b > slow_b))
+                    and (not _buy_fast or last_b > fast_b)
+                    and (not _buy_mid or mid_b is None or last_b > mid_b)
+                    and (not _req_box_up or box_up_b))
             dn_b = ((slow_b is not None and last_b < slow_b) or (mid_b is not None and last_b < mid_b)
-                    or (SR_SELL_BOX_DN and box_dn_b) or bear_b)
+                    or (_sell_box_dn and box_dn_b) or bear_b)
         # 哪边趋势好买哪边：两边都满足时比快慢线乖离，都不满足时空仓
         target = None
         if up_a and up_b:
@@ -1563,13 +1700,18 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
                    "阴线破1/5+MA3下行" if bear_a else
                    "反手" if dn_a else None)
             if why:
-                amt = qty_a * close * (1 - SR_COST)
+                q0 = qty_a
+                sq = q0 * _sell_pct                  # 本次卖出份额（sell_pct=100 即全部平掉）
+                amt = sq * close * (1 - _cost)
                 cash += amt
-                gain = amt - cost_a
+                gain = amt - cost_a * (sq / q0)
                 trades.append({"date": date, "sym": sym_a, "side": "sell", "leg": "A", "reason": "lc",
-                               "note": why, "price": round(close, 4), "qty": round(qty_a, 4),
+                               "note": why, "price": round(close, 4), "qty": round(sq, 4),
                                "amount": round(amt, 2), "realized": round(gain, 2)})
-                qty_a, cost_a = 0.0, 0.0
+                qty_a = q0 - sq
+                cost_a = cost_a * (qty_a / q0)
+                if qty_a <= 1e-12:                   # 卖光了才清本钱，未卖完保留余仓成本
+                    qty_a, cost_a = 0.0, 0.0
                 closed += 1
                 realized_all += gain
                 realized_a += gain
@@ -1587,13 +1729,18 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
             else:
                 why = None
             if why:
-                amt = qty_b * last_b * (1 - SR_COST)
+                q0 = qty_b
+                sq = q0 * _sell_pct
+                amt = sq * last_b * (1 - _cost)
                 cash += amt
-                gain = amt - cost_b
+                gain = amt - cost_b * (sq / q0)
                 trades.append({"date": date, "sym": sym_b, "side": "sell", "leg": "B", "reason": "bc",
-                               "note": why, "price": round(last_b, 4), "qty": round(qty_b, 4),
+                               "note": why, "price": round(last_b, 4), "qty": round(sq, 4),
                                "amount": round(amt, 2), "realized": round(gain, 2)})
-                qty_b, cost_b = 0.0, 0.0
+                qty_b = q0 - sq
+                cost_b = cost_b * (qty_b / q0)
+                if qty_b <= 1e-12:
+                    qty_b, cost_b = 0.0, 0.0
                 closed += 1
                 realized_all += gain
                 realized_b += gain
@@ -1602,7 +1749,7 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
                 sold_bar = i
         # ---- 入场/加仓（共用现金池：每笔最多 SR_EACH；趋势没坏就下一根再加一笔，换向只在旧仓位已平掉时发生）----
         # full=True 时门槛换成「现金已用完就停」、每笔金额换成全额，其余判据一字不改
-        if target is None or (cash <= 0 if full else cash < SR_EACH) or i - last_act < SR_CD or i == sold_bar:
+        if target is None or (cash <= 0 if full else cash < _each * _buy_pct) or i - last_act < SR_CD or i == sold_bar:
             _mark_after_trade()
             continue
         if pos is not None and pos != target:
@@ -1610,10 +1757,10 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
             continue
         first = pos is None          # 本轮开仓的第一笔（之后同向的都是加仓）
         note = ("全额买入" if full else "站上MA5买入") if first else "仍在MA5上方加仓"
-        amt = cash if full else min(SR_EACH, cash)
+        amt = (cash if full else min(_each, cash)) * _buy_pct
         cash -= amt
         if target == "A":
-            buy_qty = amt * (1 - SR_COST) / close
+            buy_qty = amt * (1 - _cost) / close
             qty_a += buy_qty
             cost_a += amt
             trades.append({"date": date, "sym": sym_a, "side": "buy", "leg": "A", "reason": "lo",
@@ -1623,7 +1770,7 @@ def bt_run_pair(rows_a, rows_b, sym_a, sym_b, capital,
                 pos, last_act, ext = "A", i, close
             n_a += 1
         else:
-            buy_qty = amt * (1 - SR_COST) / last_b
+            buy_qty = amt * (1 - _cost) / last_b
             qty_b += buy_qty
             cost_b += amt
             trades.append({"date": date, "sym": sym_b, "side": "buy", "leg": "B", "reason": "bo",
@@ -1689,14 +1836,22 @@ RISK_REASON_BUY = "rb"    # 风险档买入：MA3 上行 + 实体顶抬高
 RISK_REASON_SELL = "rs"   # 风险档卖出：实体顶没再抬高
 
 
-def bt_run_pair_half(rows_a, rows_b, sym_a, sym_b, capital, ma3_a=None, ma3_b=None):
+def bt_run_pair_half(rows_a, rows_b, sym_a, sym_b, capital, ma3_a=None, ma3_b=None, strat=None):
     # 半额风险档：双账户各拿一半本金、各自全额进出（见文件尾 RISK_* 注释）；输出契约与 bt_run_pair 一致
+    # 买卖判据从 strategies 表读（buy_ma3_up / buy_top_up / sell_top_dn），缺行时退回“三条全开”的原口径
+    _need_ma3_up = _strat_on(strat, "buy_ma3_up", True)
+    _need_top_up = _strat_on(strat, "buy_top_up", True)
+    _sell_top_dn = _strat_on(strat, "sell_top_dn", True)
+    _cost = float(_strat_num(strat, "cost", SR_COST))
+    # 份额比例从表读：买=该腿可用现金的 buy_pct%，卖=持仓的 sell_pct%（100=打满/全平）
+    _buy_pct = float(_strat_num(strat, "buy_pct", 100)) / 100.0
+    _sell_pct = float(_strat_num(strat, "sell_pct", 100)) / 100.0
     half = float(capital) / 2
     cash_a = cash_b = half
     qty_a, cost_a = 0.0, 0.0     # A 腿：持仓数量 / 本轮买入本钱
     qty_b, cost_b = 0.0, 0.0     # B 腿：同上
-    ma3 = ma3_a if (ma3_a and len(ma3_a) == len(rows_a)) else sr_ma(rows_a, RISK_MA)
-    ma3b = ma3_b if (ma3_b and len(ma3_b) == len(rows_b)) else sr_ma(rows_b, RISK_MA)
+    ma3 = ma3_a if (ma3_a and len(ma3_a) == len(rows_a)) else sr_ma(rows_a, int(_strat_num(strat, "ma3", RISK_MA)))
+    ma3b = ma3_b if (ma3_b and len(ma3_b) == len(rows_b)) else sr_ma(rows_b, int(_strat_num(strat, "ma3", RISK_MA)))
     # B 的时间轴与 A 不一定逐根对齐：按日期取 B 的收盘/实体顶/上一根实体顶/MA3/上一根 MA3，缺根沿用上一根
     bmap, pma3_b, ptop_b = {}, None, None
     for r, m in zip(rows_b, ma3b):
@@ -1735,26 +1890,31 @@ def bt_run_pair_half(rows_a, rows_b, sym_a, sym_b, capital, ma3_a=None, ma3_b=No
         m3a = ma3[i] if i < len(ma3) else None
         if i >= 1 and m3a is not None and prev_ma3_a is not None and prev_top_a is not None:
             rise_a = top_a > prev_top_a                 # 实体顶比前一根高
-            if qty_a > 0 and not rise_a:
-                amt = qty_a * close * (1 - SR_COST)
+            if qty_a > 0 and _sell_top_dn and not rise_a:
+                q0 = qty_a
+                sq = q0 * _sell_pct
+                amt = sq * close * (1 - _cost)
                 cash_a += amt
-                gain = amt - cost_a
+                gain = amt - cost_a * (sq / q0)
                 trades.append({"date": date, "sym": sym_a, "side": "sell", "leg": "A",
                                "reason": RISK_REASON_SELL, "note": "实体顶未抬高",
-                               "price": round(close, 4), "qty": round(qty_a, 4),
+                               "price": round(close, 4), "qty": round(sq, 4),
                                "amount": round(amt, 2), "realized": round(gain, 2)})
-                qty_a, cost_a = 0.0, 0.0
+                qty_a = q0 - sq
+                cost_a = cost_a * (qty_a / q0)
+                if qty_a <= 1e-12:
+                    qty_a, cost_a = 0.0, 0.0
                 closed += 1
                 realized_all += gain
                 realized_a += gain
                 win += 1 if gain > 0 else 0
                 _mark_after_trade()
-            elif qty_a <= 0 and m3a > prev_ma3_a and rise_a:
-                amt = cash_a                             # 一次打满该腿自己那半额
+            elif qty_a <= 0 and (not _need_ma3_up or m3a > prev_ma3_a) and (not _need_top_up or rise_a):
+                amt = cash_a * _buy_pct                 # 该腿可用现金按 buy_pct 下单（100=一次打满该腿本金）
                 if amt > 0:
-                    qty_a = amt * (1 - SR_COST) / close
+                    qty_a = amt * (1 - _cost) / close
                     cost_a = amt
-                    cash_a = 0.0
+                    cash_a -= amt
                     trades.append({"date": date, "sym": sym_a, "side": "buy", "leg": "A",
                                    "reason": RISK_REASON_BUY, "note": "MA3上行+实体顶抬高",
                                    "price": round(close, 4), "qty": round(qty_a, 4),
@@ -1765,26 +1925,31 @@ def bt_run_pair_half(rows_a, rows_b, sym_a, sym_b, capital, ma3_a=None, ma3_b=No
             b_close, b_top, b_ptop, b_ma3, b_pma3 = cur_b
             if b_top is not None and b_ptop is not None and b_ma3 is not None and b_pma3 is not None:
                 rise_b = b_top > b_ptop
-                if qty_b > 0 and not rise_b:
-                    amt = qty_b * b_close * (1 - SR_COST)
+                if qty_b > 0 and _sell_top_dn and not rise_b:
+                    q0 = qty_b
+                    sq = q0 * _sell_pct
+                    amt = sq * b_close * (1 - _cost)
                     cash_b += amt
-                    gain = amt - cost_b
+                    gain = amt - cost_b * (sq / q0)
                     trades.append({"date": date, "sym": sym_b, "side": "sell", "leg": "B",
                                    "reason": RISK_REASON_SELL, "note": "实体顶未抬高",
-                                   "price": round(b_close, 4), "qty": round(qty_b, 4),
+                                   "price": round(b_close, 4), "qty": round(sq, 4),
                                    "amount": round(amt, 2), "realized": round(gain, 2)})
-                    qty_b, cost_b = 0.0, 0.0
+                    qty_b = q0 - sq
+                    cost_b = cost_b * (qty_b / q0)
+                    if qty_b <= 1e-12:
+                        qty_b, cost_b = 0.0, 0.0
                     closed += 1
                     realized_all += gain
                     realized_b += gain
                     win += 1 if gain > 0 else 0
                     _mark_after_trade()
-                elif qty_b <= 0 and b_ma3 > b_pma3 and rise_b:
-                    amt = cash_b                         # 一次打满该腿自己那半额
+                elif qty_b <= 0 and (not _need_ma3_up or b_ma3 > b_pma3) and (not _need_top_up or rise_b):
+                    amt = cash_b * _buy_pct             # 该腿可用现金按 buy_pct 下单
                     if amt > 0:
-                        qty_b = amt * (1 - SR_COST) / b_close
+                        qty_b = amt * (1 - _cost) / b_close
                         cost_b = amt
-                        cash_b = 0.0
+                        cash_b -= amt
                         trades.append({"date": date, "sym": sym_b, "side": "buy", "leg": "B",
                                        "reason": RISK_REASON_BUY, "note": "MA3上行+实体顶抬高",
                                        "price": round(b_close, 4), "qty": round(qty_b, 4),
@@ -1834,15 +1999,18 @@ def bt_run_pair_half(rows_a, rows_b, sym_a, sym_b, capital, ma3_a=None, ma3_b=No
     }
 
 
-def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch"):
+def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch", strat=None):
     # 逐根重演。rows=[日期,开,收,高,低,量] 升序，ma3/ma5 与之等长（含预热，区间首根即有值）；
     # stop_drop=True 时（仅 A 股）启用「当日跌 4% 硬止损」
     # fund=资金口径，跟着页面策略按钮走，与 K 线周期无关（周期只决定喂进公式的是日K还是分钟K）：
     #   batch=每根买 each 逐根加仓（默认）；full=一次把可用现金全额买入、卖出全清（全额档，另开阴线破 1/5 卖点）；
     #   risk=半额风险档（MA3 上行 + 实体顶抬高，一次打满、顶未抬高即全清），单腿逻辑见 bt_run_risk1
     if fund == "risk":
-        return bt_run_risk1(rows, ma3, capital)
+        return bt_run_risk1(rows, ma3, capital, strat=strat)
     cash, qty, cost = float(capital), 0.0, 0.0
+    # 份额比例从表读（缺行退 100%）：买=本次额度的 buy_pct%，卖=持仓的 sell_pct%（100=全平）
+    _buy_pct = float(_strat_num(strat, "buy_pct", 100)) / 100.0
+    _sell_pct = float(_strat_num(strat, "sell_pct", 100)) / 100.0
     trades, nav = [], []
     peak, mdd, win, closed, realized_all = float(capital), 0.0, 0, 0, 0.0
     long_on = False  # 是否处在「金叉之后、死叉之前」的每日买入区间
@@ -1876,12 +2044,16 @@ def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch"):
             long_on = False
             half_done = False
             if qty > 0:
-                gain = (close - cost) * qty
+                q0 = qty
+                sq = q0 * _sell_pct
+                gain = (close - cost) * sq
                 trades.append({"date": date, "side": "sell", "price": round(close, 4),
-                               "qty": round(qty, 4), "amount": round(close * qty, 2),
+                               "qty": round(sq, 4), "amount": round(close * sq, 2),
                                "realized": round(gain, 2), "reason": sold})
-                cash += close * qty
-                qty, cost = 0.0, 0.0
+                cash += close * sq
+                qty = q0 - sq
+                if qty <= 1e-12:
+                    qty, cost = 0.0, 0.0
                 closed += 1
                 realized_all += gain
                 if gain > 0:
@@ -1946,7 +2118,7 @@ def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch"):
         # 全额档一次把可用现金打满（cash 归零后天然停手，不会逐根加仓）；其余档仍是每根 each
         have_cash = cash > 0 if fund == "full" else cash >= each
         if not (sold or half) and long_on and body_ok and lift_ok and up_ok and have_cash:
-            amt = cash if fund == "full" else each
+            amt = (cash if fund == "full" else each) * _buy_pct
             add = amt / close
             trades.append({"date": date, "side": "buy", "price": round(close, 4),
                            "qty": round(add, 4), "amount": round(amt, 2),
@@ -1956,11 +2128,12 @@ def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch"):
             cost = (cost * qty + close * add) / (qty + add)
             qty += add
         elif hb_ok:
-            add = each * 0.5 / close
+            amt = each * 0.5 * _buy_pct
+            add = amt / close
             trades.append({"date": date, "side": "buy", "price": round(close, 4),
-                           "qty": round(add, 4), "amount": round(each * 0.5, 2),
+                           "qty": round(add, 4), "amount": round(amt, 2),
                            "realized": None, "reason": "hb"})
-            cash -= each * 0.5
+            cash -= amt
             cost = (cost * qty + close * add) / (qty + add)
             qty += add
         equity = cash + qty * close  # 净值 = 现金 + 持仓市值（收盘价）
@@ -1995,11 +2168,19 @@ def bt_run(rows, ma3, ma5, capital, each, stop_drop=False, fund="batch"):
     }
 
 
-def bt_run_risk1(rows, ma3, capital):
+def bt_run_risk1(rows, ma3, capital, strat=None):
     # 半额风险档的单腿重演（两条腿各调一次，各自一份本金）：
     #   买入 —— 当根 MA3 高于前一根（趋势向上）且当根实体顶（开收较高者）高于前一根实体顶 → 空仓时一次打满；
     #   卖出 —— 当根实体顶 ≤ 前一根实体顶（第二根没再抬高）→ 有仓时全部卖出，不等破均线。
-    # 不看 MA5/MA20/MA85，与分钟档 bt_run_pair_half 同一口径；买卖各扣 SR_COST。输出契约与 bt_run 一致。
+    # 不看 MA5/MA20/MA85，与分钟档 bt_run_pair_half 同一口径；买卖各扣成本。输出契约与 bt_run 一致。
+    # 开关从 strategies 表读（与分钟档同一份），缺行时退回三条全开
+    _need_ma3_up = _strat_on(strat, "buy_ma3_up", True)
+    _need_top_up = _strat_on(strat, "buy_top_up", True)
+    _sell_top_dn = _strat_on(strat, "sell_top_dn", True)
+    _cost = float(_strat_num(strat, "cost", SR_COST))
+    # 份额比例从表读：买=该腿可用现金的 buy_pct%，卖=持仓的 sell_pct%（100=打满/全平）
+    _buy_pct = float(_strat_num(strat, "buy_pct", 100)) / 100.0
+    _sell_pct = float(_strat_num(strat, "sell_pct", 100)) / 100.0
     cash, qty, cost = float(capital), 0.0, 0.0
     trades, nav = [], []
     peak, mdd, win, closed, realized_all = float(capital), 0.0, 0, 0, 0.0
@@ -2011,26 +2192,31 @@ def bt_run_risk1(rows, ma3, capital):
         m = ma3[i] if i < len(ma3) else None
         if i >= 1 and m is not None and prev_m is not None and prev_top is not None:
             rise = top > prev_top
-            if qty > 0 and not rise:
-                amt = qty * close * (1 - SR_COST)
+            if qty > 0 and _sell_top_dn and not rise:
+                q0 = qty
+                sq = q0 * _sell_pct
+                amt = sq * close * (1 - _cost)
                 cash += amt
-                gain = amt - cost
+                gain = amt - cost * (sq / q0)
                 trades.append({"date": date, "side": "sell", "price": round(close, 4),
-                               "qty": round(qty, 4), "amount": round(amt, 2),
+                               "qty": round(sq, 4), "amount": round(amt, 2),
                                "realized": round(gain, 2), "reason": RISK_REASON_SELL,
                                "note": "实体顶未抬高"})
-                qty, cost = 0.0, 0.0
+                qty = q0 - sq
+                cost = cost * (qty / q0)
+                if qty <= 1e-9:
+                    qty, cost = 0.0, 0.0
                 closed += 1
                 realized_all += gain
                 win += 1 if gain > 0 else 0
-            elif qty <= 0 and m > prev_m and rise and cash > 0:
-                amt = cash                              # 一次打满该腿自己那份本金
-                add = amt * (1 - SR_COST) / close
+            elif qty <= 0 and (not _need_ma3_up or m > prev_m) and (not _need_top_up or rise) and cash > 0:
+                amt = cash * _buy_pct                    # 该腿可用现金按 buy_pct 下单（100=打满该腿本金）
+                add = amt * (1 - _cost) / close
                 trades.append({"date": date, "side": "buy", "price": round(close, 4),
                                "qty": round(add, 4), "amount": round(amt, 2),
                                "realized": None, "reason": RISK_REASON_BUY,
                                "note": "MA3上行+实体顶抬高"})
-                cash, cost, qty = 0.0, amt, add
+                cash, cost, qty = cash - amt, amt, add
         prev_top, prev_m = top, m
         equity = cash + qty * close
         if equity > peak:
@@ -2064,15 +2250,15 @@ def bt_run_risk1(rows, ma3, capital):
 
 
 def _bt_day_legs(rows_a, ind_a, sym_a, mkt_a, rows_b, ind_b, sym_b, mkt_b, capital, each,
-                 full=False, half=False):
+                 full=False, half=False, strat=None):
     # 日档的两条腿（对应 fanshou.html 上下两张图）：各自独立重演，买卖点各画在自己的图上。
     # 资金口径 fund 跟随页面策略按钮，与 K 线周期无关（周期只把该周期的K线涨跌喂进同一套公式）：
     #   batch=每根 each 逐根加仓；full=一次全额买入/全清（另开阴线破 1/5 卖点）；
     #   risk=半额风险档：两条腿各拿一半本金（capital/2），MA3 上行+实体顶抬高一次打满、顶未抬高即全清。
     fund = "full" if full else ("risk" if half else "batch")
     leg_cap = float(capital) / 2 if fund == "risk" else float(capital)
-    ra = bt_run(rows_a, ind_a.get("ma3") or [], ind_a.get("ma5") or [], leg_cap, each, mkt_a == "a", fund)
-    rb = bt_run(rows_b, ind_b.get("ma3") or [], ind_b.get("ma5") or [], leg_cap, each, mkt_b == "a", fund)
+    ra = bt_run(rows_a, ind_a.get("ma3") or [], ind_a.get("ma5") or [], leg_cap, each, mkt_a == "a", fund, strat)
+    rb = bt_run(rows_b, ind_b.get("ma3") or [], ind_b.get("ma5") or [], leg_cap, each, mkt_b == "a", fund, strat)
     trades = ([dict(t, sym=sym_a, leg="A") for t in ra["trades"]]
               + [dict(t, sym=sym_b, leg="B") for t in rb["trades"]])
     sa, sb = ra["stats"], rb["stats"]
@@ -2125,6 +2311,55 @@ def _bt_day_legs(rows_a, ind_a, sym_a, mkt_a, rows_b, ind_b, sym_b, mkt_b, capit
     }
 
 
+# 取数 + 引擎分派的唯一实现：反手页 /api/backtest?tf=sr5&pair= 与飞书推送都只调它。
+# 参数（src / 档位 / 周期 / 上下标的 / 时间范围）完全一致时，两边必然得到同一份买卖点——
+# 推送不再自己按固定根数另算一遍，页面画出什么点，飞书就推什么点。
+# mode: full=全额&趋势安全 / batch=分批&止损反手&安全 / half=半额&止损反手&风险
+async def bt_pair_calc(sym_a, sym_b, p, start="", end="", src="", capital=100000.0,
+                       each=10000.0, mode="batch"):
+    # 规则一律以 strategies 表为准（同一份表驱动页面与提醒）：mode 就是表里的 id，
+    # 表里没有这一档时 strat=None，引擎退回模块级 SR_* 常量兑底
+    strat = _strategy_get(mode)
+    if strat and strat.get("each"):
+        each = float(strat["each"])
+    d = await kline(sym_a, p, SR_LIMITS[p], start, end, src)
+    if d.get("error"):
+        return {"error": d.get("error")}
+    rows = d.get("klines") or []
+    if p != "day":  # 分钟K 标签统一到 "YYYY-MM-DD HH:MM"（与页面同一套行标识）
+        rows = [[bt_lab(r[0])] + list(r[1:]) for r in rows]
+    if len(rows) < 3:
+        return {"error": "区间内 K 线不足（落在周末/停牌或超出行情源可回溯范围），请换个区间"}
+    ind = d.get("ind") or {}
+    if p == "day":
+        # 日档：两条腿各自按按钮档位独立重演（与页面同一个 _bt_day_legs）
+        db = await kline(sym_b, "day", SR_LIMITS["day"], start, end)
+        rows_b = db.get("klines") or []
+        if len(rows_b) < 3:
+            return {"error": f"反向标的 {sym_b} 在该区间取不到日K，请检查代码或换个周期"}
+        ind_b = db.get("ind") or {}
+        res = _bt_day_legs(rows, ind, sym_a, _mkt_of(sym_a), rows_b, ind_b, sym_b, _mkt_of(sym_b),
+                           capital, each, full=(mode == "full"), half=(mode == "half"), strat=strat)
+    else:
+        db = await kline(sym_b, p, SR_LIMITS[p], start, end, src)
+        rows_b = db.get("klines") or []
+        rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in rows_b]
+        if len(rows_b) < 3:
+            return {"error": f"反向标的 {sym_b} 在该区间取不到分钟K，请检查代码或换个周期"}
+        ind_b = db.get("ind") or {}
+        if mode == "half" or str((strat or {}).get("engine") or "") == "pair_half":
+            res = bt_run_pair_half(rows, rows_b, sym_a, sym_b, capital,
+                                   ind.get("ma3") or [], ind_b.get("ma3") or [], strat=strat)
+        else:
+            res = bt_run_pair(rows, rows_b, sym_a, sym_b, capital,
+                              ind.get("ma5") or [], ind.get("ma85") or [],
+                              ind_b.get("ma5") or [], ind_b.get("ma85") or [],
+                              ind.get("ma20") or [], ind_b.get("ma20") or [],
+                              full=(mode == "full"),
+                              ma3_a=ind.get("ma3") or [], ma3_b=ind_b.get("ma3") or [], strat=strat)
+    return {"res": res, "rows_a": rows, "rows_b": rows_b, "ind_a": ind, "ind_b": ind_b}
+
+
 @app.get("/api/backtest")
 async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
                    capital: float = 100000.0, each: float = 10000.0,
@@ -2148,47 +2383,20 @@ async def backtest(symbol: str = Query(...), start: str = "", end: str = "",
     if len(rows) < 3:
         return {"error": "区间内 K 线不足（落在周末/停牌或超出行情源可回溯范围），请换个区间"}
     ind = d.get("ind") or {}
-    if tf == "sr5" and pair and half and st_tf["period"] != "day":
-        # v16「半额&止损反手&风险」的分钟档：双账户各半本金 + MA3 上行/实体顶抬升判据，走 bt_run_pair_half；
-        # 日档不走这里（日档两条腿各自独立重演，半额档在 _bt_day_legs 里按 fund="risk" 处理）
-        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end, src)
-        rows_b = db.get("klines") or []
-        if st_tf["period"] != "day":
-            rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in rows_b]
-        if len(rows_b) < 3:
-            return {"error": f"反向标的 {pair} 在该区间取不到K线，请检查代码或换个周期"}
-        ind_b = db.get("ind") or {}
-        res = bt_run_pair_half(rows, rows_b, symbol, pair, capital,
-                               ind.get("ma3") or [], ind_b.get("ma3") or [])
-    elif tf == "sr5" and pair and st_tf["period"] == "day":
-        # 日档（页面点「日」）：两条腿各自按按钮档位的策略独立重演——batch=bt_run 金叉连买，
-        # full=一次全额买入/全平，half=每腿半份本金 + MA3 上行/实体顶抬高；K 线周期只决定喂哪套K线
-        db = await kline(pair, "day", st_tf["limit"], start, end)
-        rows_b = db.get("klines") or []
-        if len(rows_b) < 3:
-            return {"error": f"反向标的 {pair} 在该区间取不到日K，请检查代码或换个周期"}
-        ind_b = db.get("ind") or {}
-        res = _bt_day_legs(rows, ind, symbol, _mkt_of(symbol),
-                           rows_b, ind_b, pair, _mkt_of(pair), capital, each,
-                           full=full, half=half)
-    elif tf == "sr5" and pair:  # 跨标的反手：symbol=上方标的（信号源），pair=下方反向标的
-        db = await kline(pair, st_tf["period"], st_tf["limit"], start, end, src)
-        rows_b = db.get("klines") or []
-        if st_tf["period"] != "day":
-            rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in rows_b]
-        if len(rows_b) < 3:
-            return {"error": f"反向标的 {pair} 在该区间取不到分钟K，请检查代码或换个周期"}
-        ind_b = db.get("ind") or {}
-        res = bt_run_pair(rows, rows_b, symbol, pair, capital,
-                          ind.get("ma5") or [], ind.get("ma85") or [],
-                          ind_b.get("ma5") or [], ind_b.get("ma85") or [],
-                          ind.get("ma20") or [], ind_b.get("ma20") or [],
-                          full=full,   # full=True：页面「全额策略」——一次买满、卖出全平，不逐根加仓
-                          ma3_a=ind.get("ma3") or [], ma3_b=ind_b.get("ma3") or [])
+    if tf == "sr5" and pair:
+        # 跨标的（页面所有分钟档与日档都在这里）：取数窗口与引擎分派一律走 bt_pair_calc，
+        # 与飞书推送共用同一份实现——src/档位/周期/上下标的/时间范围相同就逐点一致
+        calc = await bt_pair_calc(symbol, pair, st_tf["period"], start, end, src, capital, each,
+                                  "half" if half else ("full" if full else "batch"))
+        if calc.get("error"):
+            return {"error": calc.get("error")}
+        res, rows, ind = calc["res"], calc["rows_a"], calc["ind_a"]
     elif tf == "sr5":  # 单标的旧路径（只能持多/空一边，不买反向标的）；页面跨标的走的是 bt_run_pair
         res = bt_run_sr(rows, capital)
     else:
-        res = bt_run(rows, ind.get("ma3") or [], ind.get("ma5") or [], capital, each, _mkt_of(symbol) == "a")
+        # 单标的旧路径：门禁仍走 bt_run 写死的 MA3/MA5 口径，但份额比例照样读表（缺行退 100%）
+        res = bt_run(rows, ind.get("ma3") or [], ind.get("ma5") or [], capital, each,
+                     _mkt_of(symbol) == "a", strat=_strategy_get("half" if half else ("full" if full else "batch")))
     # 回测用 MA3/MA5 判信号（MA3 金叉 MA5 + 实体占上 MA3），图面另叠 MA3/MA5/MA20/MA85 四条均线供对照
     res.update({"symbol": symbol, "period": st_tf["period"], "tf": tf, "strat": st_tf["label"],
                 "pair": pair,
@@ -3082,12 +3290,13 @@ async def notify_scan(market: str = "all"):
 # 去重：cards.db 的 push_sent 表按「A|B|K线时间|方向|腿」记一行，重启/重扫都不会重复推；
 # 每对标的首次扫描只记基线不推送，避免把窗口内历史成交一次性刷屏。
 PUSH_CFG_PATH = Path(__file__).resolve().parent / "push.json"
-# 反手提醒的默认文案（用户口径：两个标的都写成「中文名+代码」，各自带买卖时点）。
+# 反手提醒的默认文案（用户口径：首行方括号给「组名 策略 周期」，下面每条腿一行、前缀「·」，
+# 内容写成「中文名+代码+买卖时点」）。
 # push.json 含各通道 webhook 密钥、不入库，所以模板正文放在代码里当兜底：新机器 clone、云端新部署
 # 都能直接按正确口径发。弹窗里一旦写过就落进 push.json 的 last_msg 并优先于它（写空串＝仍按默认信号各发一条）。
-DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}}\n"
-                    "{{标的1的中英文名+买/卖时点}}\n"
-                    "{{标的2的中英文名+买/卖时点}}")
+DEFAULT_LAST_MSG = ("【{{显示名}} {{策略项目}} {{K线周期}}】\n"
+                    "·{{标的1的中英文名+买/卖时点}}\n"
+                    "·{{标的2的中英文名+买/卖时点}}")
 # 老版本内建的默认模板（两条腿挤在一行）：push.json 里已经落过这份字符串的老机器，
 # 读配置时就地换成上面的新版，不用手工改文件；用户自己写过的文案一律不动。
 _OLD_DEFAULT_LAST_MSG = ("{{显示名}} {{策略项目}} {{K线周期}} "
@@ -3099,13 +3308,40 @@ PUSH_DEFAULT = {"channel": "", "serverchan": "", "pushplus": "", "wxpusher_app":
                 "wxpusher_uid": "", "wecom": "", "feishu": "", "feishu_secret": "",
                 "p": "m60", "full": True, "mode": "full",
                 "capital": 100000.0, "pairs": [["usSOXS", "usSOXL"]], "poll": 30,
-                "toast": True, "days": 3, "src": "", "last_msg": DEFAULT_LAST_MSG}
+                "toast": True, "days": 3, "src": "", "last_msg": DEFAULT_LAST_MSG,
+                # 本地/云端规则联动：cloud_url 配了就直接 HTTP 推（云端有公网入口时）；
+                # 没配则走 _deploy/deploy.json 的 SSH（云端 8000 目前无公网映射）；
+                # sync_out=False 可单独关掉本机外推；sync_token 两端写成同一个才允许云端接收
+                "cloud_url": "", "sync_token": "", "sync_out": None}
 # 提醒档位（与反手页三个策略按钮一一对应）：full=全额&趋势安全 / batch=分批&止损反手&安全 / half=半额&止损反手&风险
+# 这份只是内置默认：真实档位表以 cards.db 的 strategies 表为准，_push_modes_load() 会把表里的 id→名称同步进来
 PUSH_MODES = {"full": "全额&趋势安全", "batch": "分批&止损反手&安全", "half": "半额&止损反手&风险"}
 PUSH_PNAME = {"m1": "1分", "m5": "5分", "m15": "15分", "m30": "30分", "m60": "60分", "day": "日"}
-# 注：每档的判据文字不再写进推送（消息只讲方向+标的）。判据的事实源仍是反手页三个策略按钮的 title
-# 与 bt_run_pair / bt_run_pair_half 里实际生效的常量（SR_REQ_BODY / SR_BUY_ABOVE_FAST / SR_BUY_ABOVE_MID /
-# SR_REQ_BOX_UP / SR_SELL_BOX_DN），改动判据只改引擎，不必再同步第二份文案。
+
+
+def _push_modes_load():
+    # 档位 id→名称一律以 strategies 表为准（三档策略规则的唯一事实源），表缺失时保留上头那份内置默认，
+    # 保证建表失败也不会让推送/提醒整体不可用。原地更新，所有引用 PUSH_MODES 的地方自动跟上
+    try:
+        rows = _strategy_list()
+    except Exception:
+        return PUSH_MODES
+    names = {str(r["id"]): str(r["name"]) for r in rows if int(r.get("on_") or 0)}
+    if names:
+        PUSH_MODES.clear()
+        PUSH_MODES.update(names)
+    return PUSH_MODES
+
+
+def _strategy_view(rows):
+    # 下发给前端（反手页三个按钮 + 提醒弹窗的「策略项目」）的规则视图：
+    # 判据数字与开关都在这里，前端不再自己写第二份判据文案，避免与引擎漂移
+    return [{k: r.get(k) for k in STRATEGY_COLS} | {"id": str(r.get("id") or ""),
+                                                    "updated": r.get("updated") or ""}
+            for r in rows]
+
+
+_push_modes_load()
 
 
 def _push_sym(raw):
@@ -3122,6 +3358,16 @@ def _push_sym(raw):
     if pre == "hk" and body.isdigit():
         body = body.zfill(5)
     return f"{pre}{body}" if body else ""
+
+
+def _push_day_param(v):
+    # 时间范围参数的规范化：只认 YYYY-MM-DD（页面 input[type=date] 的格式），空值=不限
+    s = str(v or "").strip().replace("/", "-")
+    if not s:
+        return ""
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        raise HTTPException(400, "日期只支持 YYYY-MM-DD（或留空=不限）")
+    return s
 
 
 _PUSH_BEAT = {"n": 0, "at": "", "last": None}  # 心跳：/api/push/scan 回显，用于确认后台循环在跑
@@ -3160,12 +3406,27 @@ def _push_rules_legacy(cfg):
     return out
 
 
+def _push_rule_src(rule, fallback=""):
+    # 规则级数据源：这条提醒自己钉住的源优先（如「3倍黄金」钉东财，买卖两个方向都走它），
+    # 没钉（src 为空）就跟随全局——push.json 的 src，即反手页顶上那个数据源下拉
+    s = str((rule or {}).get("src") or "").strip().lower()
+    return s if s in ("sina", "em") else str(fallback or "").strip().lower()
+
+
+def _push_src_name(s):
+    # 数据源中文名：空=跟随全局
+    return {"em": "东财", "sina": "新浪"}.get(str(s or "").strip().lower(), "")
+
+
 def _push_rules_view(rules):
-    # 给前端的展示态：档位/周期都翻成中文名，标的对拆成 a/b 两个字段，label 是推送里用的短名
+    # 给前端的展示态：档位/周期都翻成中文名，标的对拆成 a/b 两个字段，label 是推送里用的短名；
+    # src 是这条提醒自己的数据源（空=跟随全局），src_name 直接给弹窗显示
     return [{"id": r["id"], "mode": r["mode"], "mode_name": PUSH_MODES.get(r["mode"], r["mode"]),
              "p": r["p"], "p_name": PUSH_PNAME.get(r["p"], r["p"]),
              "pair_a": r["pairs"][0][0], "pair_b": r["pairs"][0][1],
              "label": r.get("label") or "",
+             "src": str(r.get("src") or ""), "src_name": _push_src_name(r.get("src")) or "跟全局",
+             "start": r.get("start") or "", "end": r.get("end") or "",
              "on": bool(r["on"]), "at": r["at"]} for r in rules]
 
 
@@ -3175,6 +3436,8 @@ PUSH_RULES_DDL = ("CREATE TABLE IF NOT EXISTS push_rules ("
                   "id INTEGER PRIMARY KEY AUTOINCREMENT, mode TEXT NOT NULL, p TEXT NOT NULL, "
                   "pair_a TEXT NOT NULL, pair_b TEXT NOT NULL, on_ INTEGER NOT NULL DEFAULT 1, "
                   "capital REAL NOT NULL DEFAULT 100000.0, label TEXT NOT NULL DEFAULT '', "
+                  "start_day TEXT NOT NULL DEFAULT '', end_day TEXT NOT NULL DEFAULT '', "
+                  "src TEXT NOT NULL DEFAULT '', "
                   "created TEXT NOT NULL, updated TEXT NOT NULL)")
 _PUSH_RULES_READY = False
 
@@ -3188,11 +3451,14 @@ def _push_rules_ensure():
     try:
         with con:
             con.execute(PUSH_RULES_DDL)
-        # label 是后加的列（推送里用来区分“3倍半导体 / 2倍三星”这类标的组），旧库就地补列
+        # label 是后加的列（推送里用来区分“3倍半导体 / 2倍三星”这类标的组），旧库就地补列；
+        # start_day/end_day 同样是后加的：提醒的时间范围（与页面同一个 start/end 口径），空=不限；
+        # src 也是后加的：这条提醒自己的取数源（空=跟随 push.json 的 src，即页面那个数据源下拉）
         cols = {r["name"] for r in con.execute("PRAGMA table_info(push_rules)").fetchall()}
-        if "label" not in cols:
-            with con:
-                con.execute("ALTER TABLE push_rules ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+        for col in ("label", "start_day", "end_day", "src"):
+            if col not in cols:
+                with con:
+                    con.execute(f"ALTER TABLE push_rules ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
         n = con.execute("SELECT COUNT(1) AS c FROM push_rules").fetchone()["c"]
         if not n:
             raw = _push_load_raw()
@@ -3238,8 +3504,362 @@ def _push_db_rules():
              "p": r["p"] if r["p"] in SR_LIMITS else "m60",
              "pairs": [[r["pair_a"], r["pair_b"]]],
              "label": (r["label"] or "") if "label" in r.keys() else "",
+             "start": (r["start_day"] or "") if "start_day" in r.keys() else "",
+             "end": (r["end_day"] or "") if "end_day" in r.keys() else "",
+             "src": (r["src"] or "").lower() if "src" in r.keys() else "",
              "on": bool(r["on_"]), "at": r["updated"],
              "capital": float(r["capital"] or 100000.0)} for r in rows]
+
+
+# ---------- 策略买卖点快照表（push_points）----------
+# push_rules 只存「当前这套条件」；这张表把每个标的组在每套条件下算出的买卖时点逐条落库，
+# 每行都带着算出它时的条件（档位/周期/上下标的/时间范围/数据源，合成 cond 签名）。
+# 用户改条件后旧点原样留在库里（cond 不同），新点按新条件另起——改策略前后的买卖点能并存对照，
+# 而不是像 push_sent 那样只记得住「推过没推过」。
+_PUSH_POINTS_READY = False
+
+
+def _push_points_ensure(con=None):
+    # 建表：给了连接就跟着调用方的事务走，没给就自己开一个（与 push_rules 一样首次访问即建，不用迁移脚本）
+    global _PUSH_POINTS_READY
+    if con is not None:
+        if not _PUSH_POINTS_READY:
+            con.execute(PUSH_POINTS_DDL)
+            _PUSH_POINTS_READY = True
+        return
+    if _PUSH_POINTS_READY:
+        return
+    c = _conn()
+    try:
+        with c:
+            c.execute(PUSH_POINTS_DDL)
+    finally:
+        c.close()
+    _PUSH_POINTS_READY = True
+
+
+def _push_cond(rule, src):
+    # 条件签名：同一签名＝同一套设置算出的同一份买卖点集合；任一项变了就另起一份，互不覆盖
+    a, b = (rule.get("pairs") or [["", ""]])[0]
+    return "|".join([str(rule.get("mode") or ""), str(rule.get("p") or ""), str(a), str(b),
+                     str(rule.get("start") or ""), str(rule.get("end") or ""), str(src or "")])
+
+
+def _push_win_of(rule, now_dt, hours=0):
+    # 弹窗右列的窗口口径：hours>0 是滚动的近 N 小时；hours<=0（默认）就是这条提醒自己的
+    # 「时间范围」start_day ~ end_day（end 空=最新）——与回测/扫描跑的是同一段区间，
+    # 两边算出的买卖点才对得上。start/end 是当地日历日，按当日 00:00 与次日 00:00 取整
+    if float(hours or 0) > 0:
+        return now_dt - datetime.timedelta(hours=float(hours)), now_dt
+
+    def _d(v):
+        v = str(v or "").strip()[:10]
+        if not v:
+            return None
+        try:
+            return datetime.datetime.strptime(v, "%Y-%m-%d")
+        except ValueError:
+            return None
+
+    since, end = _d(rule.get("start")), _d(rule.get("end"))
+    until = (end + datetime.timedelta(days=1)) if end else now_dt
+    return since, until
+
+
+def _push_in_win(at, since, until):
+    # 点是否落在窗口内：解析不了的时刻一律留下（宁多勿少，前端会照实显示）
+    dt = _push_dt(at)
+    if dt is None:
+        return True
+    return (since is None or dt >= since) and (until is None or dt <= until)
+
+
+def _push_cond_name(rule, src):
+    # 条件签名的人话版本：弹窗里靠它说清「这个点是在哪套设置下算出来的」
+    a, b = (rule.get("pairs") or [["", ""]])[0]
+    win = f"{rule.get('start') or '不限'}~{rule.get('end') or '最新'}"
+    s = str(src or "")
+    return (f"{PUSH_MODES.get(str(rule.get('mode') or ''), rule.get('mode') or '')} · "
+            f"{PUSH_PNAME.get(str(rule.get('p') or ''), rule.get('p') or '')} · {a}/{b} · {win} · "
+            f"{'东财' if s == 'em' else ('新浪' if s == 'sina' else '默认源')}")
+
+
+# 弹窗右列两张小 K 线：按这条提醒自己的周期取数（与推送同一个源、同一档），
+# 48 小时窗口在不同周期下根数差几十倍，所以先按档位卡取数上限，再由 _push_kline_window 裁到窗口
+_PUSH_KLINE_LIMIT = {"m1": 676, "m5": 660, "m15": 676, "m30": 676, "m60": 676, "day": 300}
+
+
+def _push_kline_window(rows, ind, since_dt, p, until_dt=None):
+    # 只留 [since, until] 区间内的 K 线（再往前带 2 根做上下文，窗口边界不会从半根开始）
+    # 均线是后端在全量取数上算好再切片的，这里必须用同一段下标切，否则线与 K 线会错位
+    rows = rows or []
+    if not rows or (since_dt is None and until_dt is None):
+        return rows, ind or {}
+    if p == "day":   # 日档类目只有日期（2026-11-30），按 8 位日号比
+        fmt, n = "%Y%m%d", 8
+    else:
+        fmt, n = "%Y%m%d%H%M", 12
+    s = since_dt.strftime(fmt) if since_dt else ""
+    u = until_dt.strftime(fmt) if until_dt else "999999999999"
+    kidx = lambda r: "".join(c for c in str(r[0]) if c.isdigit())[:n]
+    hit = [i for i, r in enumerate(rows) if s <= kidx(r) <= u]
+    if not hit:   # 窗口内一根都没有（长假/上游缺根）：退回最近 40 根，图上有东西看比全空强
+        lo, hi = max(0, len(rows) - 40), len(rows)
+    else:
+        lo, hi = max(0, hit[0] - 2), hit[-1] + 1
+    keep = {k: (v[lo:hi] if isinstance(v, list) and len(v) == len(rows) else v)
+            for k, v in (ind or {}).items()}
+    return rows[lo:hi], keep
+
+
+# ---------- 规则信号：把「规则库这一档」的条件逐根对照 K 线 ----------
+# 与 bt_run_pair / bt_run_pair_half 读同一批表字段（ma_fast/ma_slow/ma_mid/ma3 + buy_*/sell_*），
+# 逐根回放一个「名义账户」（窗口起点空仓满现金）：条件成立的根标买卖，并按表里的
+# buy_pct/sell_pct 算出这一下该买/该卖多少份额与金额（只算量，不改变判据本身）。
+# 专门回答「提醒弹窗这 48 小时里哪几根该动手、各动多少」——弹窗右列的小图与点表就用它。
+# engine=pair_half（半额风险档）在引擎里本来就不看 MA5/MA85，这里同样不加那条门禁。
+def _push_k_signals(strat, rows, ind, sym="", capital=100000.0, since=None, until=None):
+    # 表里没有这一档（被删/改名）时返回空：宁可不显示，也不拿硬编码常量冒充“规则库”
+    if not strat or not rows:
+        return []
+    ind = ind or {}
+
+    def _ma(key, dflt):
+        # 均线根数也由表决定：ind 里有同根数的那条就直接用（kline 已按 MA_WARM 预热算好），
+        # 表里改成别的根数时现算一份，保证「表说什么就判什么」
+        n = int(_strat_num(strat, key, dflt))
+        arr = ind.get(f"ma{n}")
+        if not (isinstance(arr, list) and len(arr) == len(rows)):
+            arr = sr_ma(rows, n)
+        return n, arr
+
+    nf, fast = _ma("ma_fast", SR_MA_FAST)
+    ns, slow = _ma("ma_slow", SR_MA_SLOW)
+    nm, mid = _ma("ma_mid", SR_MA_MID)
+    n3, m3 = _ma("ma3", SR_BEAR_MA)
+    w_body = _strat_on(strat, "buy_body_gt_slow", False)
+    w_fast = _strat_on(strat, "buy_close_gt_fast", False)
+    w_mid = _strat_on(strat, "buy_close_gt_mid", False)
+    w_boxup = _strat_on(strat, "buy_box_up", False)
+    w_m3up = _strat_on(strat, "buy_ma3_up", False)
+    w_topup = _strat_on(strat, "buy_top_up", False)
+    s_mid = _strat_on(strat, "sell_below_mid", False)
+    s_slow = _strat_on(strat, "sell_below_slow", False)
+    s_boxdn = _strat_on(strat, "sell_box_dn", False)
+    # s_bear（阴线破 1/5）单独在下面叠“只对全额口径生效”的条件，这里不再直接用表开关
+    s_topdn = _strat_on(strat, "sell_top_dn", False)
+    # 快线上穿慢线是 pair 引擎内置门禁（表里没有独立开关）：只在非半额档参与买入判定，
+    # slow 缺值（港股高档位预热不足）时按“没有这条线”忽略，与引擎口径一致
+    crossing = str(strat.get("engine") or "") != "pair_half"
+    # 阴线破 1/5 这条在引擎里只对「全额」资金口径生效（batch 档即使表里开着也不会触发），这里同口径
+    bear_on = _strat_on(strat, "sell_bear_box", False) and str(strat.get("capital_mode") or "") == "all_in"
+    # ---- 份额口径（全部读表，与引擎同源）：buy_pct/sell_pct/capital_mode/each/cost ----
+    # 每条腿各开一个名义账户：窗口起点按「空仓 + 满现金」推演，买入用该腿额度×buy_pct，
+    # 卖出用当前持仓×sell_pct。这样每个点的份额就是“若真按规则做，这一下该下多少股多少钱”。
+    _buy_pct = float(_strat_num(strat, "buy_pct", 100)) / 100.0
+    _sell_pct = float(_strat_num(strat, "sell_pct", 100)) / 100.0
+    _each = float(_strat_num(strat, "each", SR_EACH))
+    _cost = float(_strat_num(strat, "cost", SR_COST))
+    _cmode = str(strat.get("capital_mode") or "")
+    leg_cap = float(capital or 100000.0)
+    if _cmode == "half_split":
+        leg_cap /= 2.0          # 半额档：本金对半，每条腿只拿自己那份
+    cash, qty = leg_cap, 0.0    # 该腿名义账户：现金 / 持仓份额
+    out = []
+    for i in range(1, len(rows)):   # 首根没有前一根可比，既不判买也不判卖（与引擎同一条边界）
+        r, prv = rows[i], rows[i - 1]
+        at = bt_lab(r[0])
+        # 窗口外的根不累计也不输出：名义账户从「窗口首根 = 空仓 + 满现金」起算，
+        # 不然窗口前几百根的买卖会把现金/持仓推到窗口内看不出意义的状态
+        if not _push_in_win(at, since, until):
+            continue
+        close, opn = float(r[2]), float(r[1])
+        top, bot, _ = bt_box(r)
+        ptop, pbot, _ = bt_box(prv)
+        f = fast[i] if i < len(fast) else None
+        s = slow[i] if i < len(slow) else None
+        m = mid[i] if i < len(mid) else None
+        a3 = m3[i] if i < len(m3) else None
+        p3 = m3[i - 1] if i - 1 < len(m3) else None
+        # 半额风险档在引擎里整根要求 MA3 与前一根 MA3 都有值（缺值那根不买不卖），
+        # 这里保持同一门禁，否则预热不足的头几根会多标出引擎根本不会成交的买点
+        if not crossing and (a3 is None or p3 is None):
+            continue
+        # ---- 买入：开着的门禁必须全部成立 ----
+        gates = []
+        if crossing and f is not None and s is not None:
+            gates.append((f > s * (1 + SR_MA_BUF), f"MA{nf}>MA{ns}"))
+        if w_fast and f is not None:
+            gates.append((close > f, f"收盘>MA{nf}"))
+        if w_mid and m is not None:
+            gates.append((close > m, f"收盘>MA{nm}"))
+        if w_body and s is not None:
+            gates.append((bot > s, f"实体底>MA{ns}"))
+        if w_boxup:
+            gates.append((top > ptop and bot > pbot, "箱体顶底双抬"))
+        if w_m3up and a3 is not None and p3 is not None:
+            gates.append((a3 > p3, f"MA{n3}上行"))
+        if w_topup:
+            gates.append((top > ptop, "实体顶抬高"))
+        buy_why = [t for ok, t in gates if ok]
+        buy_ok = bool(gates) and all(ok for ok, _ in gates)
+        # ---- 卖出：开着的门禁任一成立 ----
+        sell_why = []
+        if s_mid and m is not None and close < m:
+            sell_why.append(f"收盘破MA{nm}")
+        if s_slow and s is not None and close < s:
+            sell_why.append(f"收盘破MA{ns}")
+        if s_boxdn and top < ptop and bot < pbot:
+            sell_why.append("箱体顶底双降")
+        if (bear_on and close < opn and bot < pbot + (ptop - pbot) * SR_BEAR_FRAC
+                and a3 is not None and p3 is not None and a3 < p3):
+            sell_why.append("阴线破上根实体下 1/5 且 MA3 下行")
+        if s_topdn and top <= ptop:
+            sell_why.append("实体顶未再抬高")
+        # 同一根买卖同时成立时不标买：卖出是“该走”的强信号，标两个三角反而看不清
+        side = "sell" if sell_why else ("buy" if buy_ok else "")
+        if not side:
+            continue
+        # ---- 把条件落成份额：卖=持仓×sell_pct%，买=该腿可用额度×buy_pct% ----
+        sig_qty, sig_amt, unit_note = 0.0, 0.0, ""
+        if side == "sell":
+            if qty > 1e-9:
+                sig_qty = qty * _sell_pct
+                sig_amt = sig_qty * close * (1 - _cost)
+                qty -= sig_qty
+                cash += sig_amt
+            else:
+                # 窗口内还没买过（仓位在窗口前就建好）——只给「该卖多少」一个可读的估算，
+                # 不动名义账户（否则无仓卖出会凭空多出现金、后面的买入量被放大）；note 里标明是估算
+                sig_qty = leg_cap * _buy_pct / close * _sell_pct
+                sig_amt = sig_qty * close * (1 - _cost)
+                unit_note = "窗口内无持仓，按满额持仓估算"
+        else:
+            avail = min(_each, cash) if _cmode == "each" else cash
+            amt = avail * _buy_pct
+            if amt <= 0.01:
+                unit_note = "现金已用尽"
+            else:
+                sig_qty = amt * (1 - _cost) / close
+                sig_amt = amt
+                qty += sig_qty
+                cash -= amt
+        why = sell_why if side == "sell" else buy_why
+        note = " + ".join(why[:3])
+        out.append({"at": at, "side": side, "side_name": "买入" if side == "buy" else "卖出",
+                    "price": round(close, 4), "sym": sym, "why": why,
+                    "qty": round(sig_qty, 4), "amount": round(sig_amt, 2),
+                    "pos": round(qty, 4), "cash": round(cash, 2),
+                    "note": note + (" · " + unit_note if unit_note else "")})
+    return out
+
+
+# 收盘根采信延迟（分钟）：行情源给的时间戳是「该根结束时刻」，一根刚过结束时刻时上游数据还是半成品
+# （实测 12:26 扫到的 12:30 那根收盘价随后会变），此时判出的买卖点收盘后复算可能不成立。
+# 因此落库与推送都要等「结束时刻 + 这个延迟」之后才采信，宁可晚 2 分钟，不发假信号。
+PUSH_CONFIRM_MIN = 2
+
+
+def _push_points_store(con, rule, src, trades):
+    # 把一次计算结果里「已收盘」的买卖点写进快照表：同条件同一点只刷新价格/数量/备注，
+    # 这次没算出来的旧点（区间或行情修正后消失的）一并清掉，保证一份 cond 就是一份自洽快照。
+    # 返回落库点数；未收盘的当根不写（与推送同一道时序门禁），取数失败时不动库里已有的点
+    _push_points_ensure(con)
+    a, b = (rule.get("pairs") or [["", ""]])[0]
+    cond = _push_cond(rule, src)
+    rid = int(rule["id"])
+    now_dt = _mkt_now(_mkt_of(a))
+    now = _beijing_now().strftime(TS_FMT)
+    kept, rows = set(), []
+    for t in trades or []:
+        dt = _push_dt(t.get("date"))
+        if dt is None or dt > now_dt - datetime.timedelta(minutes=PUSH_CONFIRM_MIN):
+            continue   # 刚过结束时刻、上游还没定型的当根不落库，等它晚 2 分钟再采信
+        at, side = str(t.get("date") or ""), str(t.get("side") or "")
+        leg, sym = str(t.get("leg") or ""), str(t.get("sym") or "")
+        if not at or not side or not sym:
+            continue
+        key = (at, side, leg)
+        if key in kept:
+            continue
+        kept.add(key)
+        rows.append((at, side, leg, sym, float(t.get("price") or 0), float(t.get("qty") or 0),
+                     float(t.get("amount") or 0), str(t.get("note") or t.get("reason") or "")))
+    old = con.execute("SELECT id, point_at, side, leg FROM push_points WHERE rule_id=? AND cond=?",
+                      (rid, cond)).fetchall()
+    gone = [r["id"] for r in old if (r["point_at"], r["side"], r["leg"]) not in kept]
+    if gone:
+        con.executemany("DELETE FROM push_points WHERE id=?", [(i,) for i in gone])
+    for at, side, leg, sym, px, qty, amt, note in rows:
+        hit = con.execute("SELECT id FROM push_points WHERE rule_id=? AND cond=? AND point_at=? "
+                          "AND side=? AND leg=?", (rid, cond, at, side, leg)).fetchone()
+        if hit:
+            con.execute("UPDATE push_points SET sym=?, price=?, qty=?, amount=?, note=?, updated=? "
+                        "WHERE id=?", (sym, px, qty, amt, note, now, hit["id"]))
+        else:
+            con.execute("INSERT INTO push_points(rule_id, cond, mode, p, pair_a, pair_b, label, "
+                        "start_day, end_day, src, point_at, side, leg, sym, price, qty, amount, "
+                        "note, created, updated) VALUES (" + ", ".join(["?"] * 20) + ")",
+                        (rid, cond, str(rule.get("mode") or ""), str(rule.get("p") or ""), a, b,
+                         str(rule.get("label") or ""), str(rule.get("start") or ""),
+                         str(rule.get("end") or ""), str(src or ""), at, side, leg, sym,
+                         px, qty, amt, note, now, now))
+    return len(rows)
+
+
+async def _push_points_recalc(rule, src=""):
+    # 按这条提醒的当前条件重算并落库：保存改条件后立即刷新买卖点，不用等下一轮扫描
+    a, b = (rule.get("pairs") or [["", ""]])[0]
+    src = _push_rule_src(rule, src)   # 同样以规则级数据源优先
+    if not a or not b:
+        return {"ok": False, "error": "这条提醒没有标的"}
+    calc = await bt_pair_calc(a, b, rule["p"], rule.get("start") or "", rule.get("end") or "",
+                              src, float(rule.get("capital") or 100000.0), SR_EACH,
+                              rule.get("mode") or "batch")
+    if calc.get("error"):
+        return {"ok": False, "error": str(calc.get("error"))}
+    con = _conn()
+    try:
+        with con:
+            n = _push_points_store(con, rule, src, calc["res"].get("trades"))
+    finally:
+        con.close()
+    return {"ok": True, "n": n, "cond": _push_cond(rule, src),
+            "cond_name": _push_cond_name(rule, src)}
+
+
+def _push_points_counts(rules, src):
+    # 记录列表上的「点 N」角标：n=当前条件下已落库的买卖点数，old=改条件前留下的条数
+    try:
+        _push_points_ensure()
+        con = _conn()
+        try:
+            rows = con.execute("SELECT rule_id, cond, COUNT(1) AS c FROM push_points "
+                               "GROUP BY rule_id, cond").fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    # 逐条按「这条自己的源」算 cond：规则级数据源不同，cond 签名也不同，点才对得上各自的快照
+    cur = {str(r["id"]): _push_cond(r, _push_rule_src(r, src)) for r in rules}
+    out = {}
+    for row in rows:
+        rid = str(row["rule_id"])
+        c = cur.get(rid)
+        if c is None:
+            continue
+        d = out.setdefault(rid, {"n": 0, "old": 0})
+        d["n" if row["cond"] == c else "old"] += int(row["c"])
+    return out
+
+
+def _push_rules_view_p(rules, src):
+    # 列表展示态 + 每条的买卖点计数（前端记录区直接显示「点 N」，不用逐条再请求）
+    view = _push_rules_view(rules)
+    cnt = _push_points_counts(rules, src)
+    for v in view:
+        v["points"] = cnt.get(v["id"], {"n": 0, "old": 0})
+    return view
 
 
 def _push_cfg():
@@ -3280,11 +3900,12 @@ def _push_dt(s):
         return None
 
 
-async def _wx_send(title, body):
-    # 四通道统一出口：返回 (ok, 说明)。未配置通道时直接返回 (False, "未配置")，由桌面通知兜底
+async def _wx_send(title, body, head=True):
+    # 四通道统一出口：返回 (ok, 说明)。未配置通道时直接返回 (False, "未配置")，由桌面通知兜底。
+    # head=False：正文已自带标题（用户写了自定义模板），不再把默认标题拼在首行，免得多出一行
     cfg = _push_cfg()
     ch = (cfg.get("channel") or "").strip().lower()
-    text = f"{title}\n{body}"
+    text = f"{title}\n{body}" if head else body
     try:
         async with httpx.AsyncClient(timeout=15, trust_env=False) as cli:  # trust_env=False：不读系统代理
             if ch == "serverchan" and cfg.get("serverchan"):
@@ -3332,42 +3953,35 @@ def _push_mark(con, key):
 
 
 async def _push_run_rule(con, cfg, rule):
-    # 单条提醒记录的扫描：与反手页同一个引擎，只取「已收盘且没推过」的成交；
-    # 该记录首次出现时只写基线不推历史，避免把窗口内旧成交一次性刷屏
+    # 单条提醒记录的扫描：取数窗口与引擎都走 bt_pair_calc（与反手页同一个函数、同一份参数：
+    # src / 档位 / 周期 / 上下标的 / 时间范围），因此页面画出什么买卖点，飞书就推什么；
+    # 只取「已收盘且没推过」的成交，首次扫描只写基线不推历史
     st = {"events": [], "baseline": [], "err": None}
     mode, p, rid = rule["mode"], rule["p"], rule["id"]
+    # 取数源：这条提醒自己钉了的就用它（如「3倍黄金」钉东财），否则跟随全局
+    src = _push_rule_src(rule, cfg.get("src") or "")
     for a, b in rule["pairs"]:
+        calc = await bt_pair_calc(a, b, p, rule.get("start") or "", rule.get("end") or "",
+                                  src, float(rule.get("capital") or 100000.0),
+                                  SR_EACH, mode)
+        if calc.get("error"):
+            st["err"] = f"{a}/{b} {calc.get('error')}"
+            continue
+        res = calc["res"]
+        # 顺手把这次算出的买卖点落进快照表（只落已收盘的）：改条件前的旧点不丢，新旧可并存对照。
+        # 写失败只跳过，不能连累推送主链路
         try:
-            da = await kline(a, p, SR_LIMITS[p], "", "", cfg.get("src") or "")
-            db = await kline(b, p, SR_LIMITS[p], "", "", cfg.get("src") or "")
-        except Exception as e:
-            st["err"] = f"{a}/{b} 取数失败：{type(e).__name__}"
-            continue
-        if da.get("error") or db.get("error"):
-            st["err"] = f"{a}/{b} 取数失败：{da.get('error') or db.get('error')}"
-            continue
-        rows_a = [[bt_lab(r[0])] + list(r[1:]) for r in da.get("klines") or []]
-        rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in db.get("klines") or []]
-        if len(rows_a) < 3 or len(rows_b) < 3:
-            continue
-        ia, ib = da.get("ind") or {}, db.get("ind") or {}
-        if mode == "half":   # 半额风险档走另一套引擎（MA3 上行 + 实体顶抬升，双账户各半本金）
-            res = bt_run_pair_half(rows_a, rows_b, a, b, rule["capital"],
-                                   ia.get("ma3") or [], ib.get("ma3") or [])
-        else:
-            res = bt_run_pair(rows_a, rows_b, a, b, rule["capital"],
-                              ia.get("ma5") or [], ia.get("ma85") or [],
-                              ib.get("ma5") or [], ib.get("ma85") or [],
-                              ia.get("ma20") or [], ib.get("ma20") or [],
-                              full=(mode == "full"),
-                              ma3_a=ia.get("ma3") or [], ma3_b=ib.get("ma3") or [])
+            with con:
+                _push_points_store(con, rule, src, res.get("trades"))
+        except sqlite3.Error:
+            pass
         initk = f"__init__|{rid}|{a}|{b}"
         first = con.execute("SELECT 1 FROM push_sent WHERE k=?", (initk,)).fetchone() is None
         now = _mkt_now(_mkt_of(a))
         for t in res.get("trades") or []:
             dt = _push_dt(t.get("date"))
-            if dt is None or dt > now:  # 未收盘的当根不判，等它走完再看
-                continue
+            if dt is None or dt > now - datetime.timedelta(minutes=PUSH_CONFIRM_MIN):
+                continue   # 未收盘或刚收盘还没定型：不推，避免与买卖点表对不上
             if dt < now - datetime.timedelta(days=cfg["days"]):  # 停机太久的旧成交不补推
                 continue
             # 键里带记录 id：同一标的同一时刻在不同档位/周期下各推各的，不会互相吞掉
@@ -3595,40 +4209,18 @@ def _push_tpl_render(text, ctx):
 
 
 async def _push_rule_now(rule, src=""):
-    # 只读预演：用与该条提醒完全相同的引擎跑一遍，取「最后一根已收盘 K 线」上的信号。
+    # 只读预演：与真推送同一个 bt_pair_calc、同一个时间范围，取「最后一根已收盘 K 线」上的信号。
     # 不写 push_sent、不发消息：只给「发测试消息」看当下到底该买还是该卖。
     a, b = rule["pairs"][0]
-    p = rule["p"]
+    src = _push_rule_src(rule, src)   # 这条自己钉了源就只听它的，预览/测试与真推送同源
     st = {"lines": [], "err": None, "at": ""}
-    try:
-        da = await kline(a, p, SR_LIMITS[p], "", "", src)
-        db = await kline(b, p, SR_LIMITS[p], "", "", src)
-    except Exception as e:
-        st["err"] = f"取数失败（{type(e).__name__}）"
+    calc = await bt_pair_calc(a, b, rule["p"], rule.get("start") or "", rule.get("end") or "",
+                              src or "", float(rule.get("capital") or 100000.0), SR_EACH,
+                              rule.get("mode") or "batch")
+    if calc.get("error"):
+        st["err"] = calc.get("error")
         return st
-    if da.get("error") or db.get("error"):
-        st["err"] = "取数失败"
-        return st
-    rows_a = [[bt_lab(r[0])] + list(r[1:]) for r in da.get("klines") or []]
-    rows_b = [[bt_lab(r[0])] + list(r[1:]) for r in db.get("klines") or []]
-    if len(rows_a) < 3 or len(rows_b) < 3:
-        st["err"] = "K 线太少"
-        return st
-    ia, ib = da.get("ind") or {}, db.get("ind") or {}
-    try:
-        if rule["mode"] == "half":
-            res = bt_run_pair_half(rows_a, rows_b, a, b, rule["capital"],
-                                   ia.get("ma3") or [], ib.get("ma3") or [])
-        else:
-            res = bt_run_pair(rows_a, rows_b, a, b, rule["capital"],
-                              ia.get("ma5") or [], ia.get("ma85") or [],
-                              ib.get("ma5") or [], ib.get("ma85") or [],
-                              ia.get("ma20") or [], ib.get("ma20") or [],
-                              full=(rule["mode"] == "full"),
-                              ma3_a=ia.get("ma3") or [], ma3_b=ib.get("ma3") or [])
-    except Exception as e:
-        st["err"] = f"引擎报错（{type(e).__name__}）"
-        return st
+    res, rows_a, rows_b = calc["res"], calc["rows_a"], calc["rows_b"]
     now = _mkt_now(_mkt_of(a))
 
     def last_done(rows):   # 与推送同口径：未收盘的当根不判
@@ -3671,12 +4263,15 @@ async def _push_rule_now(rule, src=""):
     return st
 
 
-async def push_scan_once(cfg=None):
-    # 扫一遍所有启用的提醒记录：各自跑引擎 → 取「已收盘且没推过」的成交 → 先扣桌面通知、再推飞书
+async def push_scan_once(cfg=None, only=None, send=True):
+    # 扫一遍提醒记录：各自跑引擎 → 取「已收盘且没推过」的成交 → 先扣桌面通知、再推飞书。
+    # only=规则 id 时只扫那一条（不管它是否停用）；send=False 只记账不发送——
+    # 两者合起来给「去重测试」用：不往真飞书群发消息，但仍验证 push_sent 的去重链路。
     cfg = cfg or _push_cfg()
-    rules = [r for r in cfg["rules"] if r["on"]]
+    rules = ([r for r in cfg["rules"] if r["id"] == str(only)] if only
+             else [r for r in cfg["rules"] if r["on"]])
     st = {"channel": cfg.get("channel") or "", "rules": _push_rules_view(rules),
-          "events": [], "baseline": [], "sent": [], "texts": [], "err": None}
+          "events": [], "baseline": [], "sent": [], "texts": [], "err": None, "send": bool(send)}
     if not rules:
         return st
     con = _conn()
@@ -3697,9 +4292,12 @@ async def push_scan_once(cfg=None):
             if tpl:  # 弹窗里写了自定义文案：按这条提醒的变量填好再发（占位符之外照原样，末尾仍带来源行）
                 body = _push_tpl_render(tpl, _push_tpl_ctx(rule, names, r["events"], None)) + "\n" + _push_src()
             st["texts"].append({"rule": rule["id"], "title": title, "body": body})
+            if not send:   # 只记账不发送（去重测试专用）
+                st["sent"].append({"rule": rule["id"], "ok": None, "msg": "send=0：仅记账未发送"})
+                continue
             if cfg.get("toast"):
                 _toast(title, body)
-            ok, msg = await _wx_send(title, body)
+            ok, msg = await _wx_send(title, body, head=not tpl)   # 自定义模板已有自己的抬头，不再叠默认标题行
             st["sent"].append({"rule": rule["id"], "ok": ok, "msg": msg})
     finally:
         con.close()
@@ -3707,7 +4305,8 @@ async def push_scan_once(cfg=None):
 
 
 async def _push_loop():
-    # 每 poll 秒重扫一次：分钟档只有新 K 线收盘后才可能出新成交，未收盘的当根在扫描里被 dt > now 过滤掉。
+    # 每 poll 秒重扫一次：分钟档只有新 K 线收盘（且过 PUSH_CONFIRM_MIN 定型窗）后才可能出新成交，
+    # 刚收盘的当根在扫描里被“结束时刻 + PUSH_CONFIRM_MIN”过滤掉，避免拿半成品收盘价发假信号。
     # 再加一道“当地交易时段”门禁（8:50~16:40 含尾盘余量）：夜里不空转，省上游请求也避免无谓限流
     while True:
         try:
@@ -3749,11 +4348,12 @@ def _push_remember_msg(text):
 
 # 弹窗表单 → 一条临时提醒：先取列表里载入的那条（保留它的资本等字段），再用表单上的档位/周期/标的/显示名覆盖。
 # 「预览消息」与「发测试消息」共用这一份，未保存也按眼前的值算，两边口径不会跑偏。
-def _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label):
+def _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label, start=None, end=None, src=None):
     rid = str(id or "").strip()
     rule = next((r for r in cfg["rules"] if r["id"] == rid), None) if rid else None
     rule = dict(rule or {"id": rid, "mode": cfg["mode"], "p": cfg["p"],
-                         "pairs": cfg["pairs"], "label": "", "capital": cfg["capital"]})
+                         "pairs": cfg["pairs"], "label": "", "capital": cfg["capital"],
+                         "start": "", "end": "", "src": ""})
     if not rule.get("pairs"):
         rule["pairs"] = [["usSOXL", "usSOXS"]]
     if mode in PUSH_MODES:
@@ -3765,16 +4365,26 @@ def _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label):
         rule["pairs"] = [[a, b]]
     if label.strip():
         rule["label"] = label.strip()[:16]
+    # 时间范围：弹窗没传就沿用这条记录存着的那份（预演/测试与真推送同一个窗口）
+    if start is not None:
+        rule["start"] = _push_day_param(start)
+    if end is not None:
+        rule["end"] = _push_day_param(end)
+    # 数据源：弹窗里选的这条自己的源（未保存也按眼前的值算）；没传就沿用记录里存着的
+    if src is not None:
+        s = str(src or "").strip().lower()
+        rule["src"] = s if s in ("sina", "em") else ""
     return rule
 
 
 @app.get("/api/push/preview")
 async def push_preview(text: str = "", id: str = "", mode: str = "", p: str = "",
-                       pair_a: str = "", pair_b: str = "", label: str = ""):
+                       pair_a: str = "", pair_b: str = "", label: str = "",
+                       start: str = None, end: str = None, src: str = None):
     # 只算不发：拿同一条提醒的只读预演跑引擎（不写 push_sent、不弹通知、不推飞书），
     # 把占位符按「两条腿各自的最近买/卖时点」真实填好回给弹窗预览——不再用假时点。
     cfg = _push_cfg()
-    rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label)
+    rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label, start, end, src)
     names = await _sym_names(rule["pairs"][0])
     now = await _push_rule_now(rule, cfg.get("src") or "")
     ctx = _push_tpl_ctx(rule, names, now.get("trades"), now.get("pos"))
@@ -3788,7 +4398,8 @@ async def push_preview(text: str = "", id: str = "", mode: str = "", p: str = ""
 
 @app.get("/api/push/test")
 async def push_test(text: str = "", id: str = "", mode: str = "", p: str = "",
-                    pair_a: str = "", pair_b: str = "", label: str = ""):
+                    pair_a: str = "", pair_b: str = "", label: str = "",
+                    start: str = None, end: str = None, src: str = None):
     # 两种口径：
     # ① text 非空 → 用户在弹窗里写了自定义内容（可含 {{占位符}}），按「当前这条设置」逐项填好再发（末尾补来源行），
     #    不再按每条提醒各发一份现状；
@@ -3798,18 +4409,18 @@ async def push_test(text: str = "", id: str = "", mode: str = "", p: str = "",
     _push_remember_msg(custom)   # 留空也记一条空串：弹窗下次打开跟着「最近一次实际发出」的状态走
     if custom:
         # 填值用的提醒：弹窗里载入的那条记录，再用表单上的值覆盖（未保存也能按眼前的值计算）
-        rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label)
+        rule = _push_rule_from_form(cfg, id, mode, p, pair_a, pair_b, label, start, end, src)
         names = await _sym_names(rule["pairs"][0])
         now = await _push_rule_now(rule, cfg.get("src") or "")   # 同一条提醒的只读预演：拿到两条腿各自的最近买/卖时点
         body_txt = _push_tpl_render(custom, _push_tpl_ctx(rule, names, now.get("trades"), now.get("pos")))
         head = _push_title(rule, names)
         body = body_txt + "\n" + _push_src()
         _toast(head, body)
-        ok, msg = await _wx_send(head, body)
+        ok, msg = await _wx_send(head, body, head=False)   # 自定义内容：正文就是模板渲染+来源行，不叠默认标题
         return {"channel": cfg.get("channel") or "", "ok": bool(ok), "custom": True,
                 "rendered": body_txt, "warn": now.get("err") or "",
                 "src": _push_src(), "msg": str(msg),
-                "sent": [{"rule": rule.get("id") or "", "ok": bool(ok), "msg": str(msg), "text": f"{head}\n{body}"}],
+                "sent": [{"rule": rule.get("id") or "", "ok": bool(ok), "msg": str(msg), "text": body}],
                 "rules": _push_rules_view([r for r in cfg["rules"] if r["on"]]),
                 "heartbeat": dict(_PUSH_BEAT)}
     rs = [r for r in cfg["rules"] if r["on"]]
@@ -3837,16 +4448,51 @@ async def push_test(text: str = "", id: str = "", mode: str = "", p: str = "",
 
 
 @app.get("/api/push/scan")
-async def push_scan():
-    # 手动扫一次：返回本次将推的成交、首次基线数量、发送结果与心跳（用来验证后台循环真的在跑）
-    st = await push_scan_once()
+async def push_scan(only: str = "", send: int = 1):
+    # 手动扫一次：返回本次将推的成交、首次基线数量、发送结果与心跳（用来验证后台循环真的在跑）。
+    # only=规则 id 只扫那一条；send=0 只记账不发送（去重自测用，不会往飞书群发消息）
+    st = await push_scan_once(only=only or None, send=bool(send))
     st["heartbeat"] = dict(_PUSH_BEAT)
     return st
+
+
+@app.get("/api/push/replay")
+async def push_replay(mode: str = "batch", p: str = "m60", pair_a: str = "", pair_b: str = "",
+                      start: str = "", end: str = "", src: str = "", capital: float = 100000.0):
+    # 只读复算：完全按一条提醒的参数跑 bt_pair_calc（不写库、不发送）。
+    # 给「页面与推送逐点一致」的对账用：与 /api/backtest?tf=sr5&pair= 同参时，trades 必须逐笔相同
+    if mode not in PUSH_MODES:
+        raise HTTPException(400, "策略项目只支持 full / batch / half")
+    if p not in SR_LIMITS:
+        raise HTTPException(400, "K线周期只支持 m1 / m5 / m15 / m30 / m60 / day")
+    a, b = _push_sym(pair_a), _push_sym(pair_b)
+    if not a or not b or a == b:
+        raise HTTPException(400, "请给出两个不同的标的")
+    s0, e0 = _push_day_param(start), _push_day_param(end)
+    calc = await bt_pair_calc(a, b, p, s0, e0, (src or "").strip().lower(),
+                              float(capital or 100000.0), SR_EACH, mode)
+    if calc.get("error"):
+        return {"error": calc["error"], "trades": [], "stats": {}}
+    res = calc["res"]
+    return {"ok": True, "pair": f"{a}/{b}", "mode": mode, "p": p, "start": s0, "end": e0,
+            "trades": [{"date": t["date"], "side": t["side"], "leg": t.get("leg"),
+                        "sym": t.get("sym"), "price": t["price"], "qty": t.get("qty"),
+                        "note": t.get("note")} for t in res.get("trades") or []],
+            "stats": res.get("stats") or {}, "src": _push_src()}
+
+
+@app.get("/api/strategies")
+async def strategies_list():
+    # 三档策略规则的唯一下发源：反手页三个策略按钮与提醒弹窗的「策略项目」都由它驱动，
+    # 页面、回测、提醒扫描/重算四处跑的也是同一张表里的规则（见 bt_pair_calc）
+    _push_modes_load()
+    return {"strategies": _strategy_view(_strategy_list())}
 
 
 @app.get("/api/push/cfg")
 async def push_cfg_get():
     # 提醒设置弹窗的回填源：档位/周期/标的对 + 通道是否已配好（不回显 webhook 全文，只给布尔）
+    _push_modes_load()
     cfg = _push_cfg()
     # 回填口径：优先第一条提醒策略（策略已入库，顶层 mode/p/pairs 只是兼容字段，迁移后会被清空）
     f0 = cfg["rules"][0] if cfg["rules"] else None
@@ -3862,8 +4508,11 @@ async def push_cfg_get():
             "feishu": bool((cfg.get("feishu") or "").strip()),
             "capital": cfg["capital"], "poll": cfg["poll"], "toast": bool(cfg.get("toast")),
             "src": cfg.get("src") or "",
-            "rules": _push_rules_view(cfg["rules"]),
+            "rules": _push_rules_view_p(cfg["rules"], cfg.get("src") or ""),
+            "sync": dict(_PUSH_SYNC),   # 最近一次本地→云端规则同步的结果（ok/msg/at）
+            "cloud": bool((cfg.get("cloud_url") or "").strip()) or _DEPLOY_CFG.exists(),
             "modes": [{"k": k, "t": v} for k, v in PUSH_MODES.items()],
+            "strategies": _strategy_view(_strategy_list()),
             "periods": [{"k": k, "t": PUSH_PNAME[k]} for k in SR_LIMITS if k in PUSH_PNAME]}
 
 
@@ -3896,12 +4545,23 @@ def _push_rule_save(payload):
         raise HTTPException(404, "没有这条提醒策略（可能已被删除）")
     # 显示名：推送标题里用来区分标的组，如「3倍半导体」「2倍三星」；留空则推送时退回 A/B 代码
     label = str(payload.get("label") or "").strip()[:16]
+    # 时间范围：与反手页上的「开始/结束日期」是同一对参数（空串=不限），推送取数时原样传给 kline
+    st_day = _push_day_param(payload.get("start"))
+    en_day = _push_day_param(payload.get("end"))
+    if st_day and en_day and st_day > en_day:
+        raise HTTPException(400, "开始日期不能晚于结束日期")
     cap = None
     try:
         if payload.get("capital") is not None and float(payload["capital"]) > 0:
             cap = float(payload["capital"])
     except (TypeError, ValueError):
         pass
+    # 规则级数据源：这条提醒自己的取数源（空=跟随全局 push.json 的 src）。
+    # 不传这个字段（老页面/云端老版本）就保持原值不动，免得顺手把钉好的源清掉
+    has_src = "src" in (payload or {})
+    r_src = str(payload.get("src") or "").strip().lower()
+    if r_src not in ("", "sina", "em"):
+        raise HTTPException(400, "数据源只支持 跟随全局 / sina / em")
     now = _beijing_now().strftime(TS_FMT)
     _push_rules_ensure()
     con = _conn()
@@ -3909,8 +4569,10 @@ def _push_rule_save(payload):
         with con:
             if rid:   # 修改：整行覆盖该条（停用状态一并复位为启用）
                 cur = con.execute("UPDATE push_rules SET mode=?, p=?, pair_a=?, pair_b=?, label=?, on_=1, "
+                                  "start_day=?, end_day=?, src=CASE WHEN ? THEN ? ELSE src END, "
                                   "capital=COALESCE(?, capital), updated=? WHERE id=?",
-                                  (mode, p, a, b, label, cap, now, int(rid)))
+                                  (mode, p, a, b, label, st_day, en_day, 1 if has_src else 0, r_src,
+                                   cap, now, int(rid)))
                 if not cur.rowcount:
                     raise HTTPException(404, "没有这条提醒策略（可能已被删除）")
                 newid = int(rid)
@@ -3919,13 +4581,19 @@ def _push_rule_save(payload):
                                   (mode, p, a, b)).fetchone()
                 if hit:
                     con.execute("UPDATE push_rules SET on_=1, label=CASE WHEN ?<>'' THEN ? ELSE label END, "
+                                "start_day=?, end_day=?, src=CASE WHEN ? THEN ? ELSE src END, "
                                 "capital=COALESCE(?, capital), updated=? WHERE id=?",
-                                (label, label, cap, now, hit["id"]))
+                                (label, label, st_day, en_day, 1 if has_src else 0, r_src, cap, now,
+                                 hit["id"]))
                     newid = hit["id"]
                 else:
+                    # 新建时允许显式带 on=false（自测/预置一条不启用的规则），不带则启用
+                    on0 = 0 if payload.get("on") is False else 1
                     cur = con.execute("INSERT INTO push_rules(mode, p, pair_a, pair_b, on_, capital, label, "
-                                      "created, updated) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
-                                      (mode, p, a, b, cap or 100000.0, label, now, now))
+                                      "start_day, end_day, src, created, updated) "
+                                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                      (mode, p, a, b, on0, cap or 100000.0, label, st_day, en_day,
+                                       r_src, now, now))
                     newid = cur.lastrowid
     finally:
         con.close()
@@ -3933,23 +4601,239 @@ def _push_rule_save(payload):
     item = next((r for r in rules if r["id"] == str(newid)), None)
     raw = _push_load_raw()
     return {"ok": True, "rule": _push_rules_view([item])[0] if item else None,
-            "rules": _push_rules_view(rules),
+            "rules": _push_rules_view_p(rules, raw.get("src") or ""),
             "channel": raw.get("channel") or "",
             "feishu": bool((raw.get("feishu") or "").strip())}
+
+
+# ---------- 提醒规则的本地/云端联动 ----------
+# 页面只改本地 push_rules，随后把「整张规则表」推给云端，云端整体替换自己的表——
+# 两端规则表始终一致；云端不自己编规则，只按收到的那份执行（飞书消息跟服务器脚本同一份判定）。
+_REPO_DIR = Path(__file__).resolve().parent.parent
+_DEPLOY_CFG = _REPO_DIR / "_deploy" / "deploy.json"
+_PUSH_SYNC = {"at": "", "ok": None, "msg": "尚未同步"}
+
+
+def _push_rules_export():
+    # 本地规则表 → 可直接发给云端的纯数据（整条规则，含时间范围与启用状态）
+    out = []
+    for r in _push_db_rules():
+        a, b = r["pairs"][0]
+        out.append({"mode": r["mode"], "p": r["p"], "pair_a": a, "pair_b": b,
+                    "label": r.get("label") or "", "on": bool(r["on"]),
+                    "capital": float(r["capital"]), "start": r.get("start") or "",
+                    "end": r.get("end") or "", "src": r.get("src") or ""})
+    return out
+
+
+def _push_rules_apply(rules):
+    # 用传进来的一整张规则表覆盖本地 push_rules（全量替换：多一条少一条都算不一致）。
+    # 四元组（档位+周期+上下标的）相同的那条就地 UPDATE、保持原 id——push_sent 的去重键里带 id，
+    # 每次同步都换号的话云端会把所有规则当新规则重写基线，同步前后那几笔新成交会被吞掉。
+    # 非法行直接跳过；整事务写入，写坏不会留下半张表。返回最终表里的条数
+    now = _beijing_now().strftime(TS_FMT)
+    rows = []
+    for r in rules or []:
+        if not isinstance(r, dict):
+            continue
+        mode = str(r.get("mode") or "").strip().lower()
+        p = str(r.get("p") or "").strip()
+        a, b = _push_sym(r.get("pair_a")), _push_sym(r.get("pair_b"))
+        if mode not in PUSH_MODES or p not in SR_LIMITS or not a or not b or a == b:
+            continue
+        try:
+            cap = float(r.get("capital") or 100000.0)
+        except (TypeError, ValueError):
+            cap = 100000.0
+        s0 = str(r.get("start") or "").strip()
+        e0 = str(r.get("end") or "").strip()
+        s0 = s0 if re.match(r"^\d{4}-\d{2}-\d{2}$", s0) else ""
+        e0 = e0 if re.match(r"^\d{4}-\d{2}-\d{2}$", e0) else ""
+        # 规则级数据源也一并同步：云端执行时必须与本机同源，否则两边算出的买卖点会对不上
+        r0 = str(r.get("src") or "").strip().lower()
+        r0 = r0 if r0 in ("sina", "em") else ""
+        rows.append((mode, p, a, b, 1 if r.get("on", True) else 0, cap,
+                     str(r.get("label") or "")[:16], s0, e0, r0, now, now))
+    # 同一四元组只留第一条：表里没有唯一约束，重复行会让下面“补新增”插出第二条
+    uniq, seen = [], set()
+    for r in rows:
+        if r[:4] in seen:
+            continue
+        seen.add(r[:4])
+        uniq.append(r)
+    rows = uniq
+    _push_rules_ensure()
+    con = _conn()
+    try:
+        with con:   # 单事务：先按四元组就地更新，再补新增、删多余，失败整张表回滚回原样
+            cur = con.execute("SELECT id, mode, p, pair_a, pair_b FROM push_rules").fetchall()
+            keep, adds = set(), []
+            for row in rows:
+                hit = next((x["id"] for x in cur
+                            if x["id"] not in keep
+                            and (x["mode"], x["p"], x["pair_a"], x["pair_b"]) == row[:4]), None)
+                if hit is None:
+                    adds.append(row)
+                    continue
+                keep.add(hit)
+                con.execute("UPDATE push_rules SET on_=?, capital=?, label=?, start_day=?, end_day=?, "
+                            "src=?, updated=? WHERE id=?",
+                            (row[4], row[5], row[6], row[7], row[8], row[9], now, hit))
+            gone = [x["id"] for x in cur if x["id"] not in keep]
+            if gone:
+                con.execute("DELETE FROM push_rules WHERE id IN (%s)" % ",".join("?" * len(gone)), gone)
+                try:   # 规则被同步干掉后，它的买卖点快照也一并清（云端只执行规则，不保留无主点）
+                    _push_points_ensure(con)
+                    con.execute("DELETE FROM push_points WHERE rule_id IN (%s)"
+                                % ",".join("?" * len(gone)), gone)
+                except sqlite3.Error:
+                    pass
+            if adds:
+                con.executemany("INSERT INTO push_rules(mode, p, pair_a, pair_b, on_, capital, label, "
+                                "start_day, end_day, src, created, updated) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", adds)
+            n = con.execute("SELECT COUNT(1) AS c FROM push_rules").fetchone()["c"]
+    finally:
+        con.close()
+    return int(n)
+
+
+def _push_sync_out_enabled(cfg):
+    # 只允许本机（Windows/macOS）向外推：云端跑在 Linux 上，只接收不外推，避免两端互相覆盖成环
+    if sys.platform not in ("win32", "darwin"):
+        return False
+    v = cfg.get("sync_out")
+    return True if v is None else bool(v)
+
+
+def _push_sync_via_ssh(payload, token):
+    # 云端 8000 没有公网映射（实测 103.236.73.68:8000 是别人的服务），所以走 SSH：
+    # 把规则 JSON 用 SFTP 传到云端临时文件，再在云端本机 curl 打自己的 /api/push/rules/sync。
+    # JSON 用 --data-binary @文件 传，避开引号在 shell 里被吃掉的问题
+    try:
+        import paramiko
+    except Exception as e:
+        return False, f"缺少 paramiko（{type(e).__name__}）"
+    try:
+        cfg = json.loads(_DEPLOY_CFG.read_text(encoding="utf-8"))
+    except Exception as e:
+        return False, f"读不到 _deploy/deploy.json（{type(e).__name__}）"
+    tmp = Path(tempfile.gettempdir()) / "fund_push_rules.json"
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        cli = paramiko.SSHClient()
+        cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        cli.connect(cfg["host"], port=int(cfg.get("port") or 22), username=cfg.get("user") or "root",
+                    password=cfg.get("password") or "", timeout=20,
+                    banner_timeout=20, auth_timeout=20)
+        try:
+            cli.get_transport().set_keepalive(15)
+        except Exception:
+            pass
+        sftp = cli.open_sftp()
+        sftp.put(str(tmp), "/tmp/fund_push_rules.json")
+        sftp.close()
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "", str(token or ""))
+        cmd = ("curl -s -m 30 -H 'Content-Type: application/json' -H 'X-Fund-Token: %s' "
+               "--data-binary @/tmp/fund_push_rules.json http://127.0.0.1:8000/api/push/rules/sync" % safe)
+        _si, so, se = cli.exec_command(cmd, timeout=60)
+        out = so.read().decode("utf-8", "replace").strip()
+        err = se.read().decode("utf-8", "replace").strip()
+        cli.close()
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+    try:
+        j = json.loads(out)
+    except Exception:
+        return False, (out or err or "云端无回传")[:120]
+    if j.get("ok"):
+        return True, f"云端已应用 {j.get('applied')} 条规则"
+    return False, str(j.get("detail") or j.get("error") or out)[:120]
+
+
+async def _push_sync_cloud(reason=""):
+    # 把本地整张规则表推给云端；任何失败只回传状态，绝不打断保存/启停/删除
+    cfg = _push_cfg()
+    payload = {"rules": _push_rules_export(), "src": cfg.get("src") or "",
+               "token": cfg.get("sync_token") or "", "from": _push_src(),
+               "at": _beijing_now().strftime(TS_FMT)}
+    if not _push_sync_out_enabled(cfg):
+        msg = "本端只接收、不外推（云端侧）"
+        _PUSH_SYNC.update({"at": payload["at"], "ok": None, "msg": msg})
+        return {"ok": None, "msg": msg, "at": payload["at"], "n": len(payload["rules"])}
+    url = (cfg.get("cloud_url") or "").strip()
+    try:
+        if url:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as cli:
+                r = await cli.post(url.rstrip("/") + "/api/push/rules/sync", json=payload,
+                                   headers={"X-Fund-Token": payload["token"]})
+                j = r.json() if r.content else {}
+            ok, msg = bool(j.get("ok")), f"HTTP {r.status_code} 应用 {j.get('applied')} 条"
+        elif _DEPLOY_CFG.exists():
+            ok, msg = await asyncio.to_thread(_push_sync_via_ssh, payload, payload["token"])
+            if not ok:   # 跨境 SSH 偶发抖动：隔 2 秒重试一次，别让两端因一次超时就长期不一致
+                await asyncio.sleep(2)
+                ok2, msg2 = await asyncio.to_thread(_push_sync_via_ssh, payload, payload["token"])
+                if ok2:
+                    ok, msg = ok2, msg2 + "（重试成功）"
+                else:
+                    msg = f"{msg} / 重试：{msg2}"
+        else:
+            ok, msg = None, "未配置云端地址（push.json 的 cloud_url 为空，也没有 _deploy/deploy.json）"
+    except Exception as e:
+        ok, msg = False, f"{type(e).__name__}: {e}"
+    msg = str(msg)[:160]
+    _PUSH_SYNC.update({"at": payload["at"], "ok": ok, "msg": msg})
+    return {"ok": ok, "msg": msg, "at": payload["at"], "n": len(payload["rules"]), "reason": reason}
+
+
+@app.post("/api/push/rules/sync")
+async def push_rules_sync(payload: dict, request: Request):
+    # 云端接收端：拿本机推来的整张规则表整体替换自己的 push_rules（云端只执行、不自编规则）。
+    # push.json 里配了 sync_token 就必须带对同一个值（头部 X-Fund-Token 或 body.token）
+    cfg = _push_cfg()
+    need = str(cfg.get("sync_token") or "").strip()
+    got = str(request.headers.get("x-fund-token") or (payload or {}).get("token") or "").strip()
+    if need and got != need:
+        raise HTTPException(403, "规则同步令牌不匹配（两端 push.json 的 sync_token 要一致）")
+    rules = (payload or {}).get("rules")
+    if not isinstance(rules, list):
+        raise HTTPException(400, "需要 {rules: [...]} 结构")
+    n = _push_rules_apply(rules)
+    src = str((payload or {}).get("src") or "").strip().lower()
+    if src in ("", "sina", "em"):   # 数据源跟着一起同步：推送与页面的取数源也得是同一个
+        raw = _push_load_raw()
+        if (raw.get("src") or "") != src:
+            raw["src"] = src
+            try:
+                PUSH_CFG_PATH.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+    return {"ok": True, "applied": n, "src": src,
+            "rules": _push_rules_view(_push_db_rules())}
+
+
+@app.post("/api/push/sync")
+async def push_sync_now():
+    # 手动把本地规则表推给云端（页面保存时会自动推，这里用于重试/核对）
+    return await _push_sync_cloud("manual")
 
 
 @app.get("/api/push/rules")
 async def push_rules_get():
     # 提醒策略记录列表：每条一个档位+周期+标的对，on=false 只是暂停该条，不删历史去重键
     cfg = _push_cfg()
-    return {"ok": True, "rules": _push_rules_view(cfg["rules"]),
+    return {"ok": True, "rules": _push_rules_view_p(cfg["rules"], cfg.get("src") or ""),
             "channel": cfg.get("channel") or "",
             "feishu": bool((cfg.get("feishu") or "").strip())}
 
 
 @app.post("/api/push/rules")
 async def push_rules_add(payload: dict):
-    return _push_rule_save(payload)
+    # 新增/修改一条提醒：先落本地 push_rules，再把整张规则表推给云端（两端始终一致）
+    res = _push_rule_save(payload)
+    res["cloud"] = await _push_sync_cloud("save")
+    return res
 
 
 @app.post("/api/push/rules/on")
@@ -3969,12 +4853,16 @@ async def push_rules_on(payload: dict):
         con.close()
     if not cur.rowcount:
         raise HTTPException(404, "没有这条提醒策略")
-    return {"ok": True, "rules": _push_rules_view(_push_db_rules())}
+    raw = _push_load_raw()
+    rules = _push_rules_view_p(_push_db_rules(), raw.get("src") or "")
+    cloud = await _push_sync_cloud("on")
+    return {"ok": True, "rules": rules, "cloud": cloud}
 
 
 @app.post("/api/push/rules/del")
 async def push_rules_del(payload: dict):
-    # 删除某条提醒策略：只删策略本身，push_sent 里的历史去重键保留（同配置再加回来不补推旧成交）
+    # 删除某条提醒策略：连同它的去重键一起清（规则 id 自增不复用，留着旧键也永远不会再被命中，
+    # 只会把 push_sent 越积越多；清掉后若重建同一配置，按新规则首扫基线处理）
     rid = str(payload.get("id") or "").strip()
     if not rid.isdigit():
         raise HTTPException(404, "没有这条提醒策略")
@@ -3983,11 +4871,143 @@ async def push_rules_del(payload: dict):
     try:
         with con:
             cur = con.execute("DELETE FROM push_rules WHERE id=?", (int(rid),))
+            if cur.rowcount:
+                try:
+                    con.execute("DELETE FROM push_sent WHERE k LIKE ?", (f"{int(rid)}|%",))
+                    con.execute("DELETE FROM push_sent WHERE k LIKE ?", (f"__init__|{int(rid)}|%",))
+                except sqlite3.Error:
+                    pass   # push_sent 还没建（从没扫过）时不影响删规则
+                try:   # 买卖点快照跟着规则走：规则删了就不留无主的点
+                    _push_points_ensure(con)
+                    con.execute("DELETE FROM push_points WHERE rule_id=?", (int(rid),))
+                except sqlite3.Error:
+                    pass
     finally:
         con.close()
     if not cur.rowcount:
         raise HTTPException(404, "没有这条提醒策略")
-    return {"ok": True, "rules": _push_rules_view(_push_db_rules())}
+    raw = _push_load_raw()
+    rules = _push_rules_view_p(_push_db_rules(), raw.get("src") or "")
+    cloud = await _push_sync_cloud("del")
+    return {"ok": True, "rules": rules, "cloud": cloud}
+
+
+@app.get("/api/push/points")
+async def push_points_list(rule_id: str = "", limit: int = 500, hours: float = 0, k: int = 0):
+    # 某条提醒的买卖点快照：hours>0 只看近 N 小时；hours=0（默认）看这条提醒自己的
+    # 「时间范围」start_day ~ end_day/最新 —— 与主图跑的是同一段区间，买卖点才数得对。
+    # 并按 A/B 两腿分开（A=上方标的、B=下方反向标的），前端右侧就按这两块展示。
+    # k=1 时把这窗口内的 K 线一并带回来，前端右列直接用这份数据画两张小图——
+    # 图与点表出自同一个窗口、同一个周期，才谈得上「图上看到的点能在库里逐行对上」
+    # 每条点都带数据库主键 id，弹窗里显示的时点可以直接拿 id 去 cards.db 的 push_points 表对上
+    cfg = _push_cfg()
+    rid = str(rule_id or "").strip()
+    rule = next((r for r in cfg["rules"] if r["id"] == rid), None)
+    if not rule:
+        raise HTTPException(404, "没有这条提醒策略（可能已被删除）")
+    src = _push_rule_src(rule, cfg.get("src") or "")   # 这条自己钉了源就用它，否则跟随全局
+    cond = _push_cond(rule, src)
+    a, b = rule["pairs"][0]
+    _push_points_ensure()
+    con = _conn()
+    try:
+        rows = con.execute("SELECT * FROM push_points WHERE rule_id=? "
+                           "ORDER BY point_at DESC, id DESC LIMIT ?",
+                           (int(rid), max(1, min(int(limit or 500), 3000)))).fetchall()
+        pts = [{"id": r["id"], "at": r["point_at"], "side": r["side"],
+                "side_name": "买入" if r["side"] == "buy" else "卖出",
+                "leg": r["leg"], "sym": r["sym"],
+                "price": r["price"], "qty": r["qty"], "amount": r["amount"],
+                "note": r["note"], "cond": r["cond"],
+                "cond_name": _push_cond_name({"mode": r["mode"], "p": r["p"],
+                                              "pairs": [[r["pair_a"], r["pair_b"]]],
+                                              "start": r["start_day"], "end": r["end_day"]},
+                                             r["src"]),
+                "stale": 0 if r["cond"] == cond else 1} for r in rows]
+    finally:
+        con.close()
+    # 中文名走 /api/names 同一条链（卡片名→种子名→腾讯简称）：只查 cards 表时未上过卡的标的
+    # 会把代码原样当名字，图上一头就只有一串 hk07347
+    names = await _sym_names([a, b])
+    now_dt = _mkt_now(_mkt_of(a))
+    since, until = _push_win_of(rule, now_dt, hours)
+    pts = [x for x in pts if _push_in_win(x["at"], since, until)]
+    # 去重：改条件前后算出的「同一腿/同一时刻/同一方向/同一价位」是同一笔，只留一条（倒序里新的在前）；
+    # 价位不同说明两套策略结论不同，两条都留
+    uniq, seen = [], set()
+    for x in pts:
+        k = (x["leg"], x["at"], x["side"], round(float(x["price"] or 0), 4))
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(x)
+    pts = uniq
+    # 规则信号与份额口径共用同一份表行与本金（本金取全局 push.json 的 capital，弹窗里可改）
+    st_row = _strategy_get(rule["mode"]) or {}
+    cap = float(cfg.get("capital") or 100000.0)
+    legs = []
+    for role, sym in (("A", a), ("B", b)):
+        sub = [x for x in pts if (x["leg"] or "") == role or (not x["leg"] and x["sym"] == sym)]
+        leg = {"role": role, "sym": sym, "name": names.get(sym) or sym,
+               "buys": sum(1 for x in sub if x["side"] == "buy"),
+               "sells": sum(1 for x in sub if x["side"] != "buy"),
+               "points": sub}
+        if k:   # 画图用的 K 线：取不到只让图空着，点表照样返回（列表是核对依据）
+            try:
+                kd = await kline(sym, rule["p"], _PUSH_KLINE_LIMIT.get(rule["p"], 300), "", "", src)
+                raw_rows, raw_ind = kd.get("klines") or [], kd.get("ind") or {}
+                leg["klines"], leg["ind"] = _push_kline_window(
+                    raw_rows, raw_ind, since, rule["p"], until)
+                leg["ksrc"] = kd.get("src") or src
+                # 规则信号：拿完整 K 线（含窗口前的前一根与预热均线）逐根判，再只留窗口内的，
+                # 这样窗口首根也能和它前一根比箱体，不会因为切片而少一条门禁；
+                # 份额按该档 buy_pct/sell_pct 在名义账户里算出（同一腿两条腿各算各的）
+                sig = _push_k_signals(st_row, raw_rows, raw_ind, sym, cap, since, until)
+                leg["signals"] = [x for x in sig if _push_in_win(x["at"], since, until)]
+                leg["sig_buys"] = sum(1 for x in leg["signals"] if x["side"] == "buy")
+                leg["sig_sells"] = sum(1 for x in leg["signals"] if x["side"] == "sell")
+            except Exception as e:   # 上游挠动/不支持该档：只记原因，不影响点表
+                leg["klines"], leg["ind"], leg["ksrc"] = [], {}, ""
+                leg["signals"], leg["sig_buys"], leg["sig_sells"] = [], 0, 0
+                leg["kerr"] = str(e)[:120]
+        legs.append(leg)
+    return {"ok": True, "rule_id": rid, "label": rule.get("label") or "",
+            "pair_a": a, "pair_b": b, "mode": rule["mode"], "p": rule["p"],
+            "mode_name": st_row.get("name") or rule["mode"],
+            "mode_note": st_row.get("note") or "",
+            "sig_unit": {"capital": cap,
+                         "leg_capital": round(cap / 2.0 if st_row.get("capital_mode") == "half_split" else cap, 2),
+                         "buy_pct": float(st_row.get("buy_pct") or 100),
+                         "sell_pct": float(st_row.get("sell_pct") or 100),
+                         "each": float(st_row.get("each") or 0),
+                         "capital_mode": st_row.get("capital_mode") or ""},
+            "start": rule.get("start") or "", "end": rule.get("end") or "",
+            "cond": cond, "cond_name": _push_cond_name(rule, src),
+            "hours": float(hours or 0),
+            "win": "hours" if float(hours or 0) > 0 else "range",
+            "win_label": (f"近 {float(hours):g} 小时" if float(hours or 0) > 0 else
+                          f"{rule.get('start') or '不限'} ~ {rule.get('end') or '最新'}"),
+            "window": {"hours": float(hours or 0),
+                       "since": since.strftime(TS_FMT) if since else "",
+                       "until": until.strftime(TS_FMT) if until else "",
+                       "now": now_dt.strftime(TS_FMT),
+                       "tz": "美东" if _mkt_of(a) == "us" else "当地时间"},
+            "n": len(pts), "cur": sum(1 for x in pts if not x["stale"]),
+            "old": sum(1 for x in pts if x["stale"]),
+            "legs": legs, "points": pts}
+
+
+@app.post("/api/push/points/recalc")
+async def push_points_recalc_api(payload: dict):
+    # 按这条提醒已保存的条件重算一遍并落库：改完档位/周期/区间/标的后点一下就看到新点，不用等下一轮扫描
+    cfg = _push_cfg()
+    rid = str((payload or {}).get("id") or "").strip()
+    rule = next((r for r in cfg["rules"] if r["id"] == rid), None)
+    if not rule:
+        raise HTTPException(404, "先保存这条提醒，再算它的买卖点")
+    res = await _push_points_recalc(rule, cfg.get("src") or "")
+    res["rule_id"] = rid
+    return res
 
 
 @app.post("/api/push/src")
@@ -4003,13 +5023,16 @@ async def push_src_set(payload: dict):
         PUSH_CFG_PATH.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         raise HTTPException(500, f"写推送配置失败：{type(e).__name__}")
-    return {"ok": True, "src": v}
+    cloud = await _push_sync_cloud("src")   # 数据源也要跟着同步：云端取数与页面同源
+    return {"ok": True, "src": v, "cloud": cloud}
 
 
 @app.post("/api/push/cfg")
 async def push_cfg_set(payload: dict):
     # 老入口保留给旧页面：语义已改为「新增/启用一条提醒记录」，与 /api/push/rules 完全同源
-    return _push_rule_save(payload)
+    res = _push_rule_save(payload)
+    res["cloud"] = await _push_sync_cloud("cfg")
+    return res
 
 
 # ---------- 数据同步：业务表整体导出/导入 JSON（cards.db 不入库，用 data/fund-data.json 跟代码走） ----------

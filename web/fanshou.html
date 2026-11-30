@@ -201,9 +201,18 @@
   .ar-mask { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.55);
     display: flex; align-items: center; justify-content: center; }
   .ar-mask[hidden] { display: none; }
-  .ar-box { width: 560px; max-width: calc(100vw - 32px); background: var(--bg-card);
+  .ar-box { width: 1180px; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); overflow-y: auto;
+    background: var(--bg-card);
     border: var(--bd-2); border-radius: 8px; box-shadow: var(--sh-card); padding: 16px 18px 14px;
     color: var(--tx-2); font-size: 13px; }
+  /* 两列：左＝设置与记录，右＝选中记录在其时间范围内的买卖点与两张小 K 线（与左侧并排，不挡表单） */
+  .ar-body { display: flex; gap: 16px; align-items: flex-start; }
+  .ar-l { flex: 1 1 auto; min-width: 0; }
+  .ar-r { flex: 0 0 620px; min-width: 0; }
+  @media (max-width: 1180px) {
+    .ar-body { flex-direction: column; }
+    .ar-r { flex: 1 1 auto; width: 100%; }
+  }
   .ar-hd { display: flex; align-items: center; margin-bottom: 14px; }
   .ar-hd b { font-size: 15px; color: var(--tx-1); }
   .ar-x { margin-left: auto; background: transparent; border: 0; color: var(--tx-4);
@@ -247,8 +256,8 @@
   .ar-at { font-style: normal; color: var(--tx-6); font-size: 11px; margin-left: 8px; }
   .ar-ft { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
   .ar-ft .sp { flex: 1; }
-  /* 自定义消息内容：位于策略记录之下、操作按钮之上的整行，2 行高；box-sizing 显式声明，避免 padding+border 撑破弹窗宽度 */
-  .ar-msg { display: block; box-sizing: border-box; width: 100%; margin-top: 10px; height: 46px;
+  /* 自定义消息内容：位于策略记录之下、操作按钮之上的整行，4 行高（能一眼看完一条带占位符的完整文案）；box-sizing 显式声明，避免 padding+border 撑破弹窗宽度 */
+  .ar-msg { display: block; box-sizing: border-box; width: 100%; margin-top: 10px; height: 92px;
     resize: none; background: var(--bg-soft); color: var(--tx-1);
     border: var(--bd-1); border-radius: 4px; padding: 4px 8px; outline: none;
     /* textarea 不继承父级字体：必须逐个指定，font 简写里写 inherit 会整条失效落回等宽 */
@@ -281,6 +290,54 @@
   .ar-rule .ar-rb:hover { color: var(--amber); }
   .ar-rule .ar-rb.del:hover { color: var(--up); }
   .ar-empty { color: var(--tx-6); font-size: 12px; padding: 4px 2px; line-height: 1.6; }
+  /* 买卖点（右列）：A/B 两腿各一块，只列窗口内已落库的点，行尾 #id 是数据库主键，可回库核对 */
+  .ar-pts { padding: 8px 10px; background: var(--bg-soft); border: var(--bd-1); border-radius: 6px; }
+  .ar-pts-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--tx-4); }
+  .ar-pts-hd b { color: var(--amber); font-weight: 500; white-space: nowrap; }
+  .ar-pts-hd .ar-pts-cond { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--tx-6); font-size: 11px; }
+  .ar-pts-hd button { background: transparent; border: 0; color: var(--tx-4); font-size: 12px;
+    line-height: 18px; padding: 2px 4px; cursor: pointer; }
+  .ar-pts-hd button:hover { color: var(--amber); }
+  /* 右列两张小 K 线：上＝A 腿、下＝B 腿，各一张短图，与下方点表同一窗口 */
+  .ar-charts { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px; }
+  .ar-charts[hidden] { display: none; }
+  .ar-ch-w { border: var(--bd-2); border-radius: 4px; overflow: hidden; background: var(--bg-card); }
+  .ar-ch-hd { display: flex; align-items: baseline; gap: 6px; padding: 3px 6px 0; font-size: 12px; color: var(--tx-2); }
+  .ar-ch-hd .tag { flex: 0 0 auto; background: var(--bg-accent-weak); color: var(--amber);
+    border-radius: 3px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+  .ar-ch-hd b { font-weight: 500; color: var(--tx-1); min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .ar-ch-hd .cd { flex: 0 0 auto; color: var(--tx-6); font: 11px/1.4 "Inter", ui-monospace, Consolas, monospace; }
+  .ar-ch-hd .c { margin-left: auto; color: var(--tx-6); font-size: 11px; white-space: nowrap; }
+  .ar-ch { height: 176px; }
+  .ar-legs { display: flex; flex-direction: column; gap: 8px; max-height: 168px; overflow-y: auto; }
+  .ar-leg { border-top: var(--bd-2); padding-top: 6px; }
+  .ar-leg:first-child { border-top: 0; padding-top: 0; }
+  .ar-leg-hd { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; font-size: 12px; color: var(--tx-2); }
+  .ar-leg-hd .tag { flex: 0 0 auto; background: var(--bg-accent-weak); color: var(--amber);
+    border-radius: 3px; padding: 0 4px; font-size: 11px; line-height: 16px; }
+  .ar-leg-hd b { font-weight: 500; color: var(--tx-1); min-width: 0; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  .ar-leg-hd .cd { flex: 0 0 auto; color: var(--tx-6); font: 11px/1.4 "Inter", ui-monospace, Consolas, monospace; }
+  .ar-leg-hd .c { margin-left: auto; color: var(--tx-6); font-size: 11px; white-space: nowrap; }
+  .ar-leg-list { display: flex; flex-direction: column; gap: 2px; }
+  .ar-pt { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--tx-2); }
+  .ar-pt.old { opacity: .5; }
+  .ar-pt .t { color: var(--tx-4); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .ar-pt .s { flex: 0 0 auto; }
+  .ar-pt .s.buy { color: var(--up); }
+  .ar-pt .s.sell { color: var(--dn); }
+  .ar-pt .px { color: var(--tx-2); font-variant-numeric: tabular-nums; }
+  .ar-pt .q { color: var(--tx-6); font-variant-numeric: tabular-nums; }
+  .ar-pt .id { margin-left: auto; color: var(--tx-6); font-size: 11px; font-variant-numeric: tabular-nums; }
+  /* 规则信号（按 strategies 表逐根判，不是库里的成交点）：灰一点、备注靠右截断，与带 #id 的成交行分开 */
+  .ar-sig-hd { margin: 6px 0 2px; font-size: 11px; color: var(--tx-6); }
+  .ar-pt.sig { color: var(--tx-4); }
+  .ar-pt.sig .q { color: var(--tx-3); font-size: 11px; white-space: nowrap; }
+  .ar-pt.sig .why { flex: 1 1 auto; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; text-align: right; color: var(--tx-6); font-size: 11px; }
+  .ar-pts-ft { margin-top: 6px; font-size: 11px; color: var(--tx-6); line-height: 1.6; }
   .ar-btn { border-radius: 4px; display: inline-flex; align-items: center; justify-content: center;
     height: 28px; padding: 0 14px; font-size: 13px; line-height: 18px; cursor: pointer; }
   .ar-btn.ghost { background: var(--bg-soft); color: var(--tx-2); border: var(--bd-1); }
@@ -366,6 +423,8 @@
   <div class="ar-mask" id="ar-mask" hidden>
     <div class="ar-box">
       <div class="ar-hd"><b>设置提醒</b><button class="ar-x" id="ar-close" title="关闭">×</button></div>
+      <div class="ar-body">
+      <div class="ar-l">
       <div class="ar-row"><span class="ar-lb">策略项目</span><span class="ar-opts" id="ar-mode"></span></div>
       <div class="ar-row"><span class="ar-lb">K线周期</span><span class="ar-opts" id="ar-p"></span></div>
       <div class="ar-row">
@@ -390,18 +449,50 @@
                placeholder="如 3倍半导体 / 2倍三星"
                title="飞书提醒的标题用它区分不同的标的组（如「2倍三星」）；留空则显示上方/下方代码" />
       </div>
+      <!-- 数据源：这条提醒自己的取数源。跟随全局＝页面顶上那个数据源下拉；钉住东财后面切全局也不影响自己 -->
+      <div class="ar-row">
+        <span class="ar-lb">数据源</span>
+        <span class="ar-opts" id="ar-src"
+              title="这条提醒的买卖两个方向都用这个源取数：东财逐桶出全（如 usDULL 这类冷门反向 ETN），新浪只给有成交的时段；跟随全局则跟页面顶上的数据源下拉走"></span>
+      </div>
       <div class="ar-rules-wrap">
         <div class="ar-rules-hd"><span>提醒策略记录</span><span class="ar-rules-n" id="ar-rules-n"></span></div>
         <div class="ar-rules" id="ar-rules"></div>
       </div>
       <div class="ar-note" id="ar-note"></div>
       <!-- 自定义消息内容：放在操作按钮上方的整行；可写 {{显示名}} 这类占位符，发送时按当前这条提醒逐项填值（自动带来源行）；留空则按每条提醒的当下信号各发一条 -->
-      <textarea class="ar-msg" id="ar-msg" rows="2" spellcheck="false" maxlength="300"
+      <textarea class="ar-msg" id="ar-msg" rows="4" spellcheck="false" maxlength="300"
                 placeholder="自定义消息内容，支持 {{显示名}} {{策略项目}} {{K线周期}} {{标的1的中英文名+买/卖时点}} 等占位符（留空＝发默认信号现状）"
                 title="可用占位符：{{显示名}} {{策略项目}} {{K线周期}} {{时间}}；{{标的1}}/{{标的2}}（代码）、{{标的1名称}}/{{标的2名称}}、{{标的1的中英文名}}（中文名+代码）、{{标的1的中英文名+买/卖时点}}（如 南方两倍做多三星电子 hk07347 11-24 13:21 买入）、{{标的1的买/卖时点}}、{{标的1的买点}}/{{标的1的卖点}}、{{标的1的持仓}}。发送时按弹窗里当前这条设置的值代入（未保存也生效），认不出的占位符原样保留。留空则按每条启用的提醒各发一条当下信号。Enter 发送，Shift+Enter 换行"></textarea>
       <div class="ar-pv" id="ar-pv" hidden>
         <div class="ar-pv-hd"><b>预览</b><span class="ar-pv-note" id="ar-pv-note">占位符按当前设置代入 · 买卖时点取最近一次真实信号</span></div>
         <div class="ar-pv-body" id="ar-pv-body"></div>
+      </div>
+      </div>
+      <!-- 右列：选中一条记录就按 A/B 两腿分开列「该提醒时间范围」内的买卖点；每行 #id 是 cards.db push_points 的主键 -->
+      <div class="ar-r">
+        <div class="ar-pts" id="ar-pts">
+          <div class="ar-pts-hd">
+            <b id="ar-pts-hd">买卖点</b>
+            <span class="ar-pts-cond" id="ar-pts-cond"></span>
+            <button id="ar-pts-win" title="切换窗口：该提醒自己的时间范围（与主图同一段）/ 滚动的近 48 小时">全部区间</button>
+            <button id="ar-pts-recalc" title="按这条提醒已保存的条件重算一遍并落库">重算</button>
+          </div>
+          <!-- 两张小 K 线：选中记录后按它自己的周期取数，窗口＝该提醒的时间范围（与主图/推送同一段），图上 B/S 三角均来自 push_points -->
+          <div class="ar-charts" id="ar-charts" hidden>
+            <div class="ar-ch-w">
+              <div class="ar-ch-hd"><span class="tag" id="ar-ch-tag-a">上</span><b id="ar-ch-nm-a"></b><span class="cd" id="ar-ch-cd-a"></span><span class="c" id="ar-ch-c-a"></span></div>
+              <div class="ar-ch" id="ar-ch-a"></div>
+            </div>
+            <div class="ar-ch-w">
+              <div class="ar-ch-hd"><span class="tag" id="ar-ch-tag-b">下</span><b id="ar-ch-nm-b"></b><span class="cd" id="ar-ch-cd-b"></span><span class="c" id="ar-ch-c-b"></span></div>
+              <div class="ar-ch" id="ar-ch-b"></div>
+            </div>
+          </div>
+          <div class="ar-legs" id="ar-legs"><div class="ar-empty">点左边一条提醒记录，这里显示它上下两只标的在该提醒时间范围内的买卖点</div></div>
+          <div class="ar-pts-ft" id="ar-pts-ft"></div>
+        </div>
+      </div>
       </div>
       <div class="ar-ft">
         <button class="ar-btn ghost" id="ar-test">发测试消息</button>
@@ -461,10 +552,14 @@ const FS_RANGE_KEY = "kp_fs_range";
 function saveRangePref() {
   try { localStorage.setItem(FS_RANGE_KEY, JSON.stringify({ s: dstart, e: dend })); } catch (e) { /* 隐私模式不可写：忽略 */ }
 }
+// 最近一次生效的时间范围（内存副本）：切标的/周期/档位/数据源都只认它，框里缺了就补回，不按新标的重算
+let lastRange = null;
 function loadRangePref() {
   try {
     const o = JSON.parse(localStorage.getItem(FS_RANGE_KEY) || "null");
-    if (o && /^\d{4}-\d{2}-\d{2}$/.test(o.s || "") && /^\d{4}-\d{2}-\d{2}$/.test(o.e || "")) return o;
+    const day = v => /^\d{4}-\d{2}-\d{2}$/.test(v || "");
+    // 单边填了也算「最近一次」：原先要求两头都合法，只填一头时整份记录会被丢掉，下次打开就回到自动档
+    if (o && day(o.s) && day(o.e) && (o.s || o.e)) return { s: o.s || "", e: o.e || "" };
   } catch (e) { /* 坏值当没有 */ }
   return null;
 }
@@ -759,7 +854,11 @@ function opt() {
       backgroundColor: "rgba(28,31,36,.95)", borderColor: "#3a3f47",
       textStyle: { color: "#e6e8ec", fontSize: 12 },
       formatter: ps => {
-        const i = ps && ps.length ? ps[0].dataIndex : -1;
+        // 不能拿 ps[0].dataIndex 当类目下标：买卖散点是稀疏数组（只装有成交的那几根），它的 dataIndex
+        // 是散点自己的序号，不是轴下标——鼠标停在 B/S 三角上时会把 tooltip 指到轴最前面几根（如 11-02 11:30），
+        // 与十字准线所在的 11-20 完全不符。一律用轴上真实类目值 axisValue 反查下标。
+        const av = ps && ps.length ? ps[0].axisValue : null;
+        const i = av == null ? -1 : cats.indexOf(String(av));
         if (i < 0 || !cats[i]) return "";
         let s = period === "day" ? cats[i] : fmtTs(cats[i]);   // 日档本身已是 2026-10-30，无需再截
         [["上", A.sym, aMap], ["下", B.sym, bMap]].forEach(([tag, sym, mp]) => {
@@ -924,6 +1023,7 @@ function renderLegend() {
 // 天然就是「真实有交易数据的交易日」，不用手写日历
 const isoDay = s => `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
 function applyRange(s, e) {
+  if (s || e) lastRange = { s: s || "", e: e || "" };
   dstart = s; dend = e;
   $("dstart").value = s;
   $("dend").value = e;
@@ -945,16 +1045,19 @@ function weekdayRange() {
 }
 // 返回 true=按日K真实交易日填好；"fallback"=日K取不到、按工作日兜底；false=彻底没填上
 async function pickRange() {
+  const sym0 = A.sym;   // 竞态保护：等日K回来这段时间里标的可能被换过，此时不能把日期再写回输入框
   try {
     const d = await getJSON(`/api/kline?symbol=${A.sym}&period=day&limit=${Math.max(20, rangeDays() + 5)}`);   // 日档要取足够长的日K 才数得出 22 个交易日
     // 只认 8 位纯数字日期：上游偶尔换格式（带秒/时间戳）时不能把非法值塞进 input[type=date]，否则浏览器显示成空
     const ds = [...new Set((d.klines || []).map(r => String(r[0]).replace(/[-:\s]/g, "").slice(0, 8)))]
       .filter(s => /^\d{8}$/.test(s)).sort();
     if (ds.length) {
+      if (A.sym !== sym0 || !autoRange) return "skip";   // 标已换或用户已手选：自动档作废，保留现有日期
       applyRange(isoDay(ds[Math.max(0, ds.length - rangeDays())]), isoDay(ds[ds.length - 1]));
       return true;
     }
   } catch (e) { /* 日K取不到：落到下面的工作日兜底 */ }
+  if (A.sym !== sym0 || !autoRange) return "skip";
   const wk = weekdayRange();
   if (!wk.length) return false;
   applyRange(wk[0], wk[wk.length - 1]);
@@ -1026,6 +1129,17 @@ async function load() {
     A.ind = da.ind || {};
     B.rows = (db && db.klines) || [];
     B.ind = (db && db.ind) || {};
+    // 数据源回执：日档不走分钟K通道、东财被掐断时会降级新浪（da.src 回传实际源）。
+    // 不把这两件事写在提示条上，用户切了数据源看到同一张图，只会当成「切换功能失效」
+    let srcNote = "";
+    if (period === "day" && kapi === "em") {
+      srcNote = "　|　日档走日K源，不受数据源下拉影响";
+    } else if (kapi !== "sina" && da.src && da.src !== kapi) {
+      srcNote = `　|　东财源取不到（${da.src_err || "请求失败"}），本次实际用的是新浪`;
+      kapi = da.src;               // 下拉框纠正成实际用的源：下次重试前先让用户看到真实状态
+      $("kapi").value = kapi;
+      saveStatePref();
+    }
     // 空区间常见于选到了行情源不可回溯的日子（港股分钟K只留最近几个交易日）。
     // 这里不自动改写日期：切周期只是换取数档位，用户已定的区间必须原样保留；
     // 取不到就把原因说清楚，改日期还是换周期交给用户自己决定。
@@ -1059,7 +1173,7 @@ async function load() {
       : srMode === "half" ? "半额档——每腿各一半本金，MA3上行+实体顶抬高，一次打满/顶未抬高即全清"
       : "分批档——MA3 金叉连买（每根 1 万）/ 死叉清仓 / 减半仓";
     const sum = `上 ${A.rows.length} 根 · 下 ${B.rows.length} 根 · 成交 ${nT} 笔（买 ${nB} / 卖 ${nT - nB}）`
-      + (period === "day" ? `　|　日档（周期只喂K线）：${dayFund}，两腿独立重演` : "");
+      + (period === "day" ? `　|　日档（周期只喂K线）：${dayFund}，两腿独立重演` : "") + srcNote;
     $("kc-tip").textContent = sum;
   } catch (e) {
     if (seq !== loadSeq) return;   // 过期加载的报错也不上屏，别把新结果后面又贴一条失败
@@ -1117,6 +1231,8 @@ function applyCode(key, v, quiet) {
     });
   }
   saveStatePref();   // 标的改动即落本机：刷新后回到同一对标的
+  // 换标的一律不动时间范围；框里缺了（或只有一头）就用「最近一次选择」补回，不按新标的的交易日重算
+  if ((!dstart || !dend) && lastRange && (lastRange.s || lastRange.e)) applyRange(lastRange.s, lastRange.e);
   if (quiet) return;
   if (srOn) load();   // 未点「止损反手」前只记下代码，不取数不画图
 }
@@ -1280,6 +1396,7 @@ function bindCode(input, key) {
     dstart = $("dstart").value || "";
     dend = $("dend").value || "";
     autoRange = false;   // 手动选过日期就不再被自动档覆盖
+    lastRange = { s: dstart, e: dend };   // 手选即记忆：切标的/周期/档位/数据源都按这一次
     saveRangePref();     // 落盘：刷新、切周期、切策略按钮都沿用这一次
     if (srOn) load();   // 先选好日期，等点「止损反手」再加载
   });
@@ -1287,6 +1404,7 @@ function bindCode(input, key) {
 $("dclr").onclick = () => {
   if (!dstart && !dend) return;
   autoRange = true;    // 清掉后回到首帧自动档（下次打开页面重新填默认区间）
+  lastRange = null;
   try { localStorage.removeItem(FS_RANGE_KEY); } catch (e) { /* 忽略 */ }
   dstart = ""; dend = ""; $("dstart").value = ""; $("dend").value = "";
   if (!srOn) return;
@@ -1323,6 +1441,11 @@ async function startSr(mode) {
   if (codeBad) { codeBadTip(); return; }   // 代码格式被拒：先让它上屏，别只剩一句「请先选好标的」
   dstart = $("dstart").value || "";
   dend = $("dend").value || "";
+  // 时间筛选器只认「最近一次选择」：框里缺了先补回，绝不按当前标的的交易日重算
+  if ((!dstart || !dend) && lastRange && (lastRange.s || lastRange.e)) {
+    applyRange(lastRange.s, lastRange.e);
+    dstart = lastRange.s; dend = lastRange.e;
+  }
   const miss = [];
   // 框里有字但没规范化成功（例如只打了中文没点候选）：不能静默跑旧标的，直接提示重选
   if ($("symA").value.trim() !== A.sym) miss.push("上方标的");
@@ -1356,11 +1479,17 @@ async function startSr(mode) {
 // 打开弹窗就拿它覆盖本地表，后端加档位/周期时前端自动跟随，不在两处各维护一份
 let AR_MODES = [["full", "全额&amp;趋势安全"], ["batch", "分批&amp;止损反手&amp;安全"], ["half", "半额&amp;止损反手&amp;风险"]];
 let AR_PERIODS = [["m1", "1分"], ["m5", "5分"], ["m15", "15分"], ["m30", "30分"], ["m60", "60分"], ["day", "日"]];
+// 数据源选项：空串＝跟随全局（push.json 的 src，即页面顶上那个下拉）；其余为这条提醒自己钉住的源
+let AR_SRCS = [["", "跟随全局"], ["em", "东财"], ["sina", "新浪"]];
+const arSrcName = k => (AR_SRCS.find(m => m[0] === k) || [k, k])[1];
 // 名字一律从当前选项表派生（不再另存 AR_MODE_NAME/AR_P_NAME）：表换源后提示文案跟着换
 const arModeName = k => (AR_MODES.find(m => m[0] === k) || [k, k])[1].replace(/&amp;/g, "&");
 const arPName = k => (AR_PERIODS.find(m => m[0] === k) || [k, k])[1];
-let arMode = "full", arP = "m60", arFeishu = false;
+let arMode = "full", arP = "m60", arSrc = "", arFeishu = false;
 let arRules = [], arEditId = "";   // 提醒策略记录：可多条并存；arEditId=当前从列表载入的那条
+// 提醒的时间范围：与页面上那两个日期框同一对参数——开始日期取页面当前值，结束日期留空＝截至最新，
+// 这样后端推送与页面用同一个窗口（近 N 个交易日）取数回算，且新 K 线进来后提醒不会停。
+const arStart = () => ($("dstart") && $("dstart").value) || dstart || "";
 // 自定义消息内容的草稿：边打边存到本机（localStorage），关弹窗/刷新都不丢；
 // 服务端 push.json 的 last_msg 另存一份「最近一次真发出去的」，本机没草稿时用它回填
 const AR_MSG_KEY = "fund.arMsgDraft";
@@ -1496,6 +1625,7 @@ function arPaint() {
   };
   group("ar-mode", AR_MODES, arMode, v => { arMode = v; });
   group("ar-p", AR_PERIODS, arP, v => { arP = v; });
+  group("ar-src", AR_SRCS, arSrc, v => { arSrc = v; });
   // 提示区只在异常时出现：通道没配好才提示，正常态不再写「拟保存」那句长提醒
   const el = $("ar-note");
   if (arFeishu) { el.hidden = true; el.className = "ar-note"; el.textContent = ""; return; }
@@ -1515,7 +1645,8 @@ function arRulesPaint() {
   box.innerHTML = arRules.map((r, i) => `
     <div class="ar-rule${r.on ? "" : " off"}${r.id === arEditId ? " cur" : ""}" data-id="${r.id}">
       <span class="ar-ri">${i + 1}</span>
-      <span class="ar-rt" title="点击载入这条设置"><b>${r.label || (r.pair_a + "/" + r.pair_b)}</b> · ${r.mode_name} · ${r.p_name} · ${r.pair_a}/${r.pair_b}${r.on ? "" : "（已停用）"}<i class="ar-at">${(r.at || "").slice(5, 16)}</i></span>
+      <span class="ar-rt" title="点击载入这条设置"><b>${r.label || (r.pair_a + "/" + r.pair_b)}</b> · ${r.mode_name} · ${r.p_name}${r.src ? " · " + arSrcName(r.src) : ""} · ${r.pair_a}/${r.pair_b}${r.start ? " · " + r.start + " 起" : ""}${r.on ? "" : "（已停用）"}<i class="ar-at">${(r.at || "").slice(5, 16)}</i></span>
+      <button class="ar-rb" data-act="pts" title="看这条在当前条件下已落库的买卖点">点 ${(r.points && r.points.n) || 0}${r.points && r.points.old ? "+" + r.points.old : ""}</button>
       <button class="ar-rb" data-act="on">${r.on ? "停用" : "启用"}</button>
       <button class="ar-rb del" data-act="del">删除</button>
     </div>`).join("");
@@ -1524,14 +1655,245 @@ function arRulesPaint() {
     el.querySelector(".ar-rt").onclick = () => {
       arEditId = r.id;
       arMode = r.mode; arP = r.p;
+      arSrc = r.src || "";
       $("ar-a").value = r.pair_a; $("ar-b").value = r.pair_b;
       $("ar-label").value = r.label || "";
       arPaint(); arRulesPaint();
+      arPtsLoad(r.id, !((r.points || {}).n));   // 选中即加载右列买卖点（当前条件没点过就先重算）
       arNote(`已载入第 ${arRules.indexOf(r) + 1} 条：改完点「保存」会覆盖这一条`);
+    };
+    el.querySelector('[data-act="pts"]').onclick = ev => {
+      ev.stopPropagation();
+      // 当前条件还一个点都没落库时，顺手先重算一份；已有就直接读，不白跑一次引擎
+      arPtsLoad(r.id, !((r.points || {}).n));
     };
     el.querySelector('[data-act="on"]').onclick = ev => { ev.stopPropagation(); arRuleOn(r.id, !r.on); };
     el.querySelector('[data-act="del"]').onclick = ev => { ev.stopPropagation(); arRuleDel(r.id); };
   });
+}
+
+// 买卖点（弹窗右列）：选中一条记录就按 A/B 两腿分开列。数据全部来自后端 push_points 表，
+// 每行带数据库主键 #id，可拿去 cards.db 逐行对上；旧条件算出的点不清，只灰显标「旧条件」
+// 窗口默认只看近 48 小时（用户口径：设置提醒里只关心最近两天的点）；想回看这条提醒自己的
+// 「时间范围」（start_day ~ end_day/最新，与主图/扫描/推送同一段）就点标题旁的「近48小时」按钮切回去。
+// 后端按标的所在市场的当地时钟算「近 48 小时」。
+const AR_PTS_HOURS = 48;
+let arPtsHrs = AR_PTS_HOURS;
+// 规则信号（按 strategies 表里这一档的 buy_*/sell_* 开关逐根判、不经持仓状态重演）只列在下方点表，
+// 不再画到图上：小写 b/s 菱形与成交三角难分辨，用户会当成两套买卖点。图上只留成交三角。
+const arEsc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let arPtsId = "";
+
+function arPtsWinPaint() {
+  const b = $("ar-pts-win");
+  if (!b) return;
+  b.textContent = arPtsHrs ? "近48小时" : "全部区间";   // 按钮上写的是“再点一下会看到什么”
+}
+
+function arPtsClear(msg) {
+  arPtsId = "";
+  $("ar-pts-hd").textContent = "买卖点";
+  arPtsWinPaint();
+  $("ar-pts-cond").textContent = "";
+  $("ar-pts-ft").textContent = "";
+  $("ar-charts").hidden = true;   // 右列与具体某条记录绑定：清空时两张小图一起收起，不留上一只票的残图
+  $("ar-legs").innerHTML = `<div class="ar-empty">${arEsc(msg)}</div>`;
+}
+
+async function arPtsLoad(id, recalc) {
+  if (!id) { arPtsClear("点左边一条提醒记录，这里显示它上下两只标的在该提醒时间范围内按规则库该买/该卖的点"); return; }
+  arPtsId = id;
+  $("ar-pts-cond").textContent = recalc ? "重算中…" : "读取中…";
+  $("ar-charts").hidden = true;
+  $("ar-legs").innerHTML = "";
+  $("ar-pts-ft").textContent = "";
+  try {
+    if (recalc) {   // 当前条件还没算过：先跑一遍引擎落库（保存/改完条件不用等后台扫描）
+      const r = await sendJSON("/api/push/points/recalc", { id });
+      if (arPtsId !== id) return;
+      if (!r.ok) {
+        $("ar-pts-cond").textContent = "";
+        $("ar-legs").innerHTML = `<div class="ar-empty">重算失败：${arEsc(r.error || "未知原因")}</div>`;
+        return;
+      }
+    }
+    // 窗口不给 hours（=0）就是这条提醒自己的时间范围：与主图/推送同一段，点才对得上
+    const d = await getJSON(`/api/push/points?rule_id=${encodeURIComponent(id)}${arPtsHrs ? `&hours=${arPtsHrs}` : ""}&k=1`);
+    if (arPtsId !== id) return;   // 期间又点了别的记录，丢弃这次结果
+    arPtsPaint(d);
+  } catch (e) {
+    $("ar-pts-cond").textContent = "";
+    $("ar-legs").innerHTML = `<div class="ar-empty">读取失败：${arEsc(e.message || e)}</div>`;
+  }
+}
+
+function arPtsPaint(d) {
+  const w = d.window || {};
+  // 标题直说“这些点是哪段区间算的”：默认近 48 小时（AR_PTS_HOURS 设 0 时退回提醒自己的时间范围）
+  $("ar-pts-hd").textContent = `买卖点 · ${d.win_label || (d.start || "不限") + " ~ " + (d.end || "最新")}`;
+  $("ar-pts-cond").textContent = [d.cond_name, d.mode_name && d.cond_name && d.cond_name.indexOf(d.mode_name) < 0
+    ? `规则：${d.mode_name}` : ""].filter(Boolean).join(" · ");
+  const legs = d.legs || [];
+  const total = legs.reduce((s, l) => s + (l.points || []).length, 0);
+  $("ar-legs").innerHTML = legs.map(l => {
+    const pts = l.points || [];
+    const rows = pts.length ? pts.map(p => `
+      <div class="ar-pt${p.stale ? " old" : ""}" title="${arEsc(p.cond_name)} · 数据库 id=${p.id} · ${arEsc(p.note || "")}">
+        <span class="t">${arEsc((p.at || "").slice(5, 16))}</span>
+        <span class="s ${p.side === "buy" ? "buy" : "sell"}">${p.side_name}</span>
+        <span class="px">${p.price}</span>
+        <span class="q">×${Math.round(p.qty || 0)}</span>
+        <span class="id">#${p.id}</span>
+      </div>`).join("") : `<div class="ar-empty">该窗口内无买卖点</div>`;
+    const sig = l.signals || [];
+    // 份额口径（后端 sig_unit 下发，源头就是 strategies 表的 buy_pct/sell_pct）
+    const su = d.sig_unit || {};
+    const sigCap = su.leg_capital ? ` · 该腿本金 ¥${arNum(su.leg_capital, 0)}` : "";
+    const sigRule = `买 ${arNum(su.buy_pct == null ? 100 : su.buy_pct, 0)}%` +
+      `${su.capital_mode === "each" ? "（每笔额度）" : ""} / 卖 ${arNum(su.sell_pct == null ? 100 : su.sell_pct, 0)}%`;
+    const sigRows = sig.length ? `<div class="ar-sig-hd">规则信号 · 买 ${l.sig_buys || 0} · 卖 ${l.sig_sells || 0}（按「${arEsc(d.mode_name || d.mode)}」逐根判；份额按规则库 ${sigRule}${sigCap} 推演）</div>` +
+      sig.map(p => `
+      <div class="ar-pt sig" title="${arEsc(p.note || "")}">
+        <span class="t">${arEsc((p.at || "").slice(5, 16).replace(/^(\d{4})(\d{2})(\d{2})/, "$2-$3"))}</span>
+        <span class="s ${p.side === "buy" ? "buy" : "sell"}">${p.side_name}</span>
+        <span class="px">${p.price}</span>
+        <span class="q">${+p.qty > 0
+          ? `${p.side === "buy" ? "买" : "卖"} ${arNum(p.qty, 4)} 股 · ¥${arNum(p.amount, 0)}`
+          : "量 0"}</span>
+        <span class="why">${arEsc(p.note || "")}</span>
+      </div>`).join("") : "";
+    return `<div class="ar-leg">
+      <div class="ar-leg-hd"><span class="tag">${l.role === "A" ? "上" : "下"}</span><b>${arEsc(l.name || l.sym)}</b><span class="cd">${arEsc(l.sym)}</span><span class="c">买 ${l.buys} · 卖 ${l.sells}</span></div>
+      <div class="ar-leg-list">${rows}</div>
+      ${sigRows}
+    </div>`;
+  }).join("") || `<div class="ar-empty">没有数据</div>`;
+  arChartsPaint(d);   // 两张小 K 线与点表用同一份响应：图上的三角就是下面这些带 #id的行
+  // 区间对不上时直说：提醒存的是保存那一天的主图区间，主图换了日期要再点一次「保存」才追平
+  const pageStart = (typeof dstart === "string" && dstart) || ($("dstart") && $("dstart").value) || "";
+  const rangeTip = (d.win === "range" && pageStart && d.start && d.start !== pageStart)
+    ? ` · 主图现在从 ${pageStart} 起：点「保存」即按主图区间重算这条提醒` : "";
+  $("ar-pts-ft").textContent = `窗口 ${w.since || "不限"} ~ ${w.until || w.now || "-"}（${w.tz || ""}）· 共 ${total} 个点` +
+    (d.old ? ` · 其中旧条件 ${d.old} 个已灰显` : "") + rangeTip +
+    ` · 三角+ #id = 整段重演的成交点（存于 cards.db 的 push_points 表，rule_id=${d.rule_id}）；` +
+    `规则信号 = 按「${d.mode_name || d.mode}」逐根判的 buy_*/sell_* 开关（只列在下方点表，图上不画）；` +
+    `份额按同一张表的 buy_pct/sell_pct（本档买 ${(d.sig_unit || {}).buy_pct ?? 100}% / 卖 ${(d.sig_unit || {}).sell_pct ?? 100}%）` +
+    `在该腿本金 ¥${arNum((d.sig_unit || {}).leg_capital || 0, 0)} 上从窗口首根空仓满现金推演；` +
+    `量 0 = 已满仓、现金用尽或已无仓可卖，卖点未持仓时按满额持仓估算`;
+}
+
+// ---- 右列两张小 K 线：A＝上方标的、B＝下方反向标的 ----
+// 数据随 /api/push/points?k=1 一次取回：窗口、周期、数据源与下面点表同一份，
+// 图上的 B/S 三角就是 push_points 里那几行（悬停显示 #id、手数、是否为旧条件）
+const arCharts = { A: null, B: null };
+// 时间键归一：分钟档是 12 位紧凑串，日档类目只有 8 位日号——补零到 12 位后才能按字符串比大小（同一根也能对上）
+const arTsKey = v => {
+  const s = String(v == null ? "" : v).replace(/[^0-9]/g, "");
+  return s.length === 8 ? s + "0000" : s;
+};
+// 份额/金额展示：整数不带小数，小数按需截到 2/4 位（份额类小数较多）
+const arNum = (v, d = 2) => (+v || 0).toLocaleString("zh-CN", { maximumFractionDigits: d });
+
+function arChartOf(role) {
+  const el = $("ar-ch-" + role.toLowerCase());
+  const c = arCharts[role];
+  if (c && !c.isDisposed()) return c;
+  el.innerHTML = "";   // 上一轮的空态文字先清掉，否则会露天叠在画布下面
+  arCharts[role] = echarts.init(el);
+  return arCharts[role];
+}
+
+function arChartBlank(role, msg) {
+  const c = arCharts[role];
+  if (c && !c.isDisposed()) { c.dispose(); arCharts[role] = null; }
+  $("ar-ch-" + role.toLowerCase()).innerHTML = `<div class="ar-empty">${arEsc(msg)}</div>`;
+}
+
+function arChartsPaint(d) {
+  $("ar-charts").hidden = false;   // 必须先显示再 init：display:none 的容器量不到宽高，ECharts 会画成 0×0
+  (d.legs || []).forEach(l => arChartPaint(l, d));
+  // 缺了一条腿也把空态写上，不留上一只票的残图
+  ["A", "B"].forEach(role => {
+    if (!(d.legs || []).some(l => l.role === role)) arChartBlank(role, "这只提醒没有该腿的标的");
+  });
+}
+
+function arChartPaint(leg, d) {
+  const k = leg.role.toLowerCase();
+  const rows = leg.klines || [], ind = leg.ind || {}, pts = leg.points || [], sig = leg.signals || [];
+  $("ar-ch-tag-" + k).textContent = leg.role === "A" ? "上" : "下";
+  $("ar-ch-nm-" + k).textContent = leg.name || leg.sym;
+  $("ar-ch-cd-" + k).textContent = leg.sym;
+  $("ar-ch-c-" + k).textContent = `买 ${leg.buys} · 卖 ${leg.sells} · ${rows.length} 根` +
+    ` · 规则信号 b${leg.sig_buys || 0}/s${leg.sig_sells || 0}`;
+  if (!rows.length) { arChartBlank(leg.role, `K 线取不到：${leg.kerr || "该周期无数据"}`); return; }
+  const cats = rows.map(r => String(r[0]));
+  const keys = cats.map(arTsKey);
+  // 点落在哪一根：先按同一时刻二分；日档类目只有日期、点却是当日 16:00，故把日号补零到 12 位后自然落在当天最后一刻
+  const at = p => {
+    const t = arTsKey(p.at);
+    let lo = 0, hi = keys.length - 1, hit = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (keys[m] <= t) { hit = m; lo = m + 1; } else hi = m - 1; }
+    return hit;   // 落在两根之间（停牌/缺根）就挂到之前最近的一根
+  };
+  const idx = pts.map(p => ({ p, i: at(p) }));
+  let lo = Infinity, hi = -Infinity;
+  rows.forEach(r => { lo = Math.min(lo, +r[4]); hi = Math.max(hi, +r[3]); });
+  Object.keys(MA_COLOR).forEach(key => (ind[key] || []).forEach(v => {
+    if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  }));
+  const pad = (hi - lo) * 0.08 || Math.max(0.01, hi * 0.01);
+  // 买卖三角画在 K 线外侧（最低价下方 / 最高价上方），与主图一致的 B/S 双向标记
+  const mk = side => idx.filter(x => x.i >= 0 && (x.p.side === "buy") === (side === "buy")).map(x => {
+    const r = rows[x.i], c = side === "buy" ? COL.up : COL.dn;
+    return { value: [cats[x.i], side === "buy" ? +r[4] - pad * 0.45 : +r[3] + pad * 0.45],
+      itemStyle: { color: c, borderColor: "#0d1117", borderWidth: 1, opacity: x.p.stale ? 0.45 : 1 },
+      label: { show: true, formatter: side === "buy" ? "B" : "S", color: c, fontWeight: 700,
+        textBorderColor: "#0d1117", textBorderWidth: 2 } };
+  });
+  const ch = arChartOf(leg.role);
+  ch.resize();
+  ch.setOption({
+    animation: false,
+    backgroundColor: "transparent",
+    textStyle: { color: COL.tx, fontSize: 10 },
+    grid: { left: 50, right: 54, top: 8, bottom: 18 },
+    tooltip: {
+      trigger: "axis", axisPointer: { type: "cross" },
+      backgroundColor: "rgba(28,31,36,.95)", borderColor: "#3a3f47",
+      textStyle: { color: "#e6e8ec", fontSize: 11 },
+      formatter: ps => {
+        // 与主图同一个坑：散点是稀疏数组，dataIndex 不是轴下标，用 axisValue 反查
+        const av = ps && ps.length ? ps[0].axisValue : null;
+        const i = av == null ? -1 : cats.indexOf(String(av));
+        if (i < 0 || !rows[i]) return "";
+        const r = rows[i];
+        let s = `<b>${arEsc(leg.name || leg.sym)} · ${fmtTs(cats[i])}</b><br/>`
+          + `开 ${r[1]}　高 ${r[3]}<br/>低 ${r[4]}　收 ${r[2]}`;
+        idx.filter(x => x.i === i).forEach(({ p }) => {
+          const c = p.side === "buy" ? COL.up : COL.dn;
+          s += `<br/><b style="color:${c}">${p.side_name} #${p.id}</b> ${p.price} × ${Math.round(p.qty || 0)}`
+            + (p.stale ? "（旧条件）" : "");
+        });
+        return s;
+      },
+    },
+    xAxis: { type: "category", data: cats, axisTick: { show: false },
+      axisLine: { lineStyle: { color: COL.bd } },
+      axisLabel: { color: COL.tx, fontSize: 10, hideOverlap: true, formatter: fmtTs } },
+    yAxis: { scale: false, min: lo - pad, max: hi + pad, splitNumber: 3,
+      axisLabel: { color: COL.tx, fontSize: 10 }, splitLine: { lineStyle: { color: COL.bd } } },
+    series: [
+      { name: "K", type: "candlestick", data: rows.map(r => [+r[1], +r[2], +r[4], +r[3]]), barWidth: "50%",
+        itemStyle: { color: COL.up, color0: COL.dn, borderColor: COL.up, borderColor0: COL.dn } },
+      ...Object.entries(MA_COLOR).map(([key, c]) => ({ name: key.toUpperCase(), type: "line",
+        data: ind[key] || [], showSymbol: false, lineStyle: { width: 1, color: c }, itemStyle: { color: c } })),
+      { name: "买", type: "scatter", symbol: "triangle", symbolSize: 12, data: mk("buy"), z: 5,
+        label: { position: "bottom", distance: 2, fontSize: 10 } },
+      { name: "卖", type: "scatter", symbol: "triangle", symbolRotate: 180, symbolSize: 12, data: mk("sell"), z: 5,
+        label: { position: "top", distance: 2, fontSize: 10 } },
+    ],
+  }, true);
 }
 
 async function arRuleOn(id, on) {
@@ -1539,7 +1901,9 @@ async function arRuleOn(id, on) {
     const d = await sendJSON("/api/push/rules/on", { id, on });
     arRules = d.rules || [];
     arRulesPaint(); arPaint();
-    arNote(on ? "已启用该条提醒" : "已停用该条提醒（去重记录保留，重新启用不会补推停用期间的成交）");
+    const cl = d.cloud || {};
+    const clTxt = cl.ok === true ? "，已同步云端" : cl.ok === false ? `，云端同步失败：${cl.msg || "未知原因"}` : "";
+    arNote((on ? "已启用该条提醒" : "已停用该条提醒（去重记录保留，重新启用不会补推停用期间的成交）") + clTxt);
   } catch (e) {
     arNote(`操作失败：${e.message || e}`, true);
   }
@@ -1550,8 +1914,11 @@ async function arRuleDel(id) {
     const d = await sendJSON("/api/push/rules/del", { id });
     arRules = d.rules || [];
     if (arEditId === id) arEditId = "";
+    if (arPtsId === id) arPtsClear("这条记录已删除，右边不再显示它的买卖点");   // 被删的记录不能继续挂着旧点
     arRulesPaint(); arPaint();
-    arNote(arRules.length ? "已删除该条提醒" : "已删除，当前没有任何提醒记录（不会有推送）");
+    const cl = d.cloud || {};
+    const clTxt = cl.ok === true ? "，已同步云端" : cl.ok === false ? `，云端同步失败：${cl.msg || "未知原因"}` : "";
+    arNote((arRules.length ? "已删除该条提醒" : "已删除，当前没有任何提醒记录（不会有推送）") + clTxt);
   } catch (e) {
     arNote(`删除失败：${e.message || e}`, true);
   }
@@ -1560,6 +1927,7 @@ async function arRuleDel(id) {
 async function arOpen() {
   $("ar-mask").hidden = false;
   $("ar-pv").hidden = true;   // 上次的预览内容作废，重新点「预览消息」再看
+  arPtsClear("点左边一条提醒记录，这里显示它上下两只标的在该提醒时间范围内的买卖点");   // 右列跟具体某条记录绑定：每次打开先复位
   arEditId = "";
   $("ar-msg").value = localStorage.getItem(AR_MSG_KEY) || "";   // 回填上次写的草稿，不填就是默认现状文案
   arPaint();
@@ -1576,6 +1944,8 @@ async function arOpen() {
     }
     if (d.mode) arMode = d.mode;
     if (d.p) arP = d.p;
+    // 数据源回填：跟着首条记录走（与上面的档位/周期/标的同一口径）
+    arSrc = (d.rules && d.rules[0] && d.rules[0].src) || "";
     if (d.pair_a) $("ar-a").value = d.pair_a;
     if (d.pair_b) $("ar-b").value = d.pair_b;
     $("ar-label").value = d.label || "";
@@ -1585,6 +1955,8 @@ async function arOpen() {
     arFeishu = !!d.feishu;
     arRulesPaint();
     arPaint();
+    // 上次保存时云端没同步上的话，开弹窗就把原因摆出来（再保存一次会自动重试）
+    if (d.sync && d.sync.ok === false) arNote(`上次同步云端失败：${d.sync.msg || "未知原因"}（再保存一次会自动重试）`, true);
   } catch (e) {
     arRulesPaint();
     arPaint();
@@ -1601,15 +1973,23 @@ async function arSave() {
   btn.disabled = true; btn.textContent = "保存中…";
   try {
     const d = await sendJSON("/api/push/rules", { id: arEditId || undefined, mode: arMode, p: arP, pair_a: a, pair_b: b,
-                                                  label: $("ar-label").value.trim() });
+                                                  label: $("ar-label").value.trim(), src: arSrc,
+                                                  start: arStart(), end: "" });
     arRules = d.rules || [];
     arFeishu = !!d.feishu;
     arEditId = d.rule ? d.rule.id : "";
     arRulesPaint(); arPaint();
     const r = d.rule || {};
-    arNote(`${isEdit ? "已修改" : "已新增"}：${r.label || r.pair_a + "/" + r.pair_b} · ${arModeName(r.mode) || r.mode} · ${arPName(r.p) || r.p}，共 ${arRules.length} 条提醒`);
+    // 后端把这次保存同时推给了云端：把结果明写出来，两端规则表不一致时能当场看见
+    const cl = d.cloud || {};
+    const clTxt = cl.ok === true ? `，已同步云端（${cl.n || 0} 条）`
+      : cl.ok === false ? `，云端同步失败：${cl.msg || "未知原因"}` : "";
+    const rg = r.start ? `，时间范围 ${r.start} 起·截至最新` : "，时间范围不限";
+    arNote(`${isEdit ? "已修改" : "已新增"}：${r.label || r.pair_a + "/" + r.pair_b} · ${arModeName(r.mode) || r.mode} · ${arPName(r.p) || r.p} · 数据源 ${arSrcName(r.src || "")}${rg}${clTxt}，共 ${arRules.length} 条提醒`);
     $("kc-alert").classList.add("on");
-    tip(`${isEdit ? "已修改提醒" : "已新增提醒"}：${arModeName(r.mode) || r.mode} · ${arPName(r.p) || r.p} · ${r.pair_a}/${r.pair_b} —— 新出现的买卖点将推送到${arFeishu ? "飞书" : "桌面通知（飞书未配置）"}；共 ${arRules.length} 条`);
+    tip(`${isEdit ? "已修改提醒" : "已新增提醒"}：${arModeName(r.mode) || r.mode} · ${arPName(r.p) || r.p} · ${r.pair_a}/${r.pair_b} —— 页面出现新买卖点就推送到${arFeishu ? "飞书" : "桌面通知（飞书未配置）"}${clTxt}；共 ${arRules.length} 条`);
+    // 存好就按新条件落一份买卖点：改完策略当场能看到新的时点，不用等下一轮扫描
+    if (r.id) arPtsLoad(r.id, true);
   } catch (e) {
     arNote(`保存失败：${e.message || e}`, true);
   } finally {
@@ -1627,7 +2007,7 @@ async function arTest() {
     // 填了自定义内容就只发这段（含 {{占位符}} 时由后端按当前这条设置填值），留空走原逻辑：每条启用的提醒各发一条当下信号
     const q = new URLSearchParams({ text, id: arEditId || "", mode: arMode, p: arP,
       pair_a: normTyped($("ar-a").value), pair_b: normTyped($("ar-b").value),
-      label: $("ar-label").value.trim() });
+      label: $("ar-label").value.trim(), src: arSrc, start: arStart(), end: "" });
     const d = await getJSON(`/api/push/test?${q}`);
     const src = d.src ? `，来源=${d.src}` : "";  // 后端回传本端身份（本地服务器/云服务器）
     const what = d.custom ? "自定义消息" : "测试消息";
@@ -1658,7 +2038,7 @@ async function arPreview() {
   }
   const q = new URLSearchParams({ text: tpl, id: arEditId || "", mode: arMode, p: arP,
     pair_a: normTyped($("ar-a").value), pair_b: normTyped($("ar-b").value),
-    label: $("ar-label").value.trim() });
+    label: $("ar-label").value.trim(), src: arSrc, start: arStart(), end: "" });
   body.textContent = "计算中…（按这条提醒跑一遍引擎，取最近一根已收盘 K 线的买卖点）";
   note.textContent = "按当前设置实算中…";
   try {
@@ -1678,6 +2058,14 @@ $("ar-cancel").onclick = arClose;
 $("ar-save").onclick = arSave;
 $("ar-test").onclick = arTest;
 $("ar-preview").onclick = arPreview;
+// 买卖点面板：重算 = 按这条已保存的条件重跑一遍引擎并落库
+$("ar-pts-recalc").onclick = () => { if (arPtsId) arPtsLoad(arPtsId, true); };
+// 窗口切换：默认「全部区间」= 这条提醒自己的时间范围，点一下改看滚动的近 48 小时
+$("ar-pts-win").onclick = () => {
+  arPtsHrs = arPtsHrs ? 0 : 48;
+  arPtsWinPaint();
+  if (arPtsId) arPtsLoad(arPtsId, false);
+};
 // 输入即存：不用点发送，关掉弹窗再打开还在
 $("ar-msg").addEventListener("input", () => localStorage.setItem(AR_MSG_KEY, $("ar-msg").value));
 // 输入框里 Enter 直接发，Shift+Enter 换行（多行正文靠它写）；组字中的 Enter 是选词不是发送
@@ -1731,6 +2119,29 @@ if (savedState) {
 }
 renderTabs();
 renderLegend();
+// 三档策略的名称与规则由后端 strategies 表下发（页面不再自己写第二份判据文案）：
+// 改规则只改表里一行，这里与「设置提醒」弹窗的档位选项同时在下一帧跟随，不会出现页面一套、提醒一套
+const SR_BTN = { full: "kc-full", batch: "kc-sr", half: "kc-half" };
+async function srLoadStrats() {
+  try {
+    const d = await getJSON("/api/strategies");
+    const rows = (d.strategies || []).filter(s => s.id);
+    (d.strategies || []).forEach(s => {
+      const b = $(SR_BTN[s.id]);
+      if (!b) return;
+      if (s.name) b.textContent = s.name;
+      if (s.note) b.title = s.name ? `${s.name}：${s.note}` : s.note;
+    });
+    if (rows.length) {
+      // 弹窗「策略项目」与页面三个按钮同源：选项按表的顺序与名字生成，
+      // 表里没有的档位不再露出来（否则会出现“页面上一套、提醒里另一套”的错觉）
+      AR_MODES = rows.map(s => [s.id, s.name || s.id]);
+      if (!AR_MODES.some(m => m[0] === arMode)) arMode = AR_MODES[0][0];
+      if (!$("ar-mask").hidden) arPaint();
+    }
+  } catch (e) { /* 取不到就保留 HTML 里的默认文案，不阻塞页面 */ }
+}
+srLoadStrats();
 // 上次是带着图刷新的：日期就绪就按原档位自动重跑，刷新前后看到同一张图
 function resumeLastRun() {
   if (!savedState || !savedState.on || !dstart || !dend) return;
@@ -1756,6 +2167,8 @@ if (savedRange) {
 }
 resumeLastRun();
 window.addEventListener("resize", () => {
+  // 弹窗右列两张小图与主图同受窗口宽度影响：主图未初始化时也要跟着重排
+  ["A", "B"].forEach(r => { const c = arCharts[r]; if (c && !c.isDisposed()) c.resize(); });
   if (!chart) return;
   chart.resize();
   layoutTitles();
